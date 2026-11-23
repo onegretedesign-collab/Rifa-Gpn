@@ -170,7 +170,7 @@ export default function AdminDashboard() {
   };
 
   const handleResetPurchases = () => {
-    if (window.confirm('Tem certeza que deseja zerar todas as compras e liberar todos os 300 números?')) {
+    if (window.confirm('Tem certeza que deseja zerar todas as compras e liberar todos os 1000 números?')) {
       resetAllPurchases();
     }
   };
@@ -341,7 +341,7 @@ export default function AdminDashboard() {
             type="button"
             onClick={handleResetPurchases}
             className="flex items-center gap-1.5 px-3 py-2 bg-red-950/40 hover:bg-red-900/60 border border-red-500/30 rounded-xl text-red-400 hover:text-red-300 text-xs font-semibold transition cursor-pointer"
-            title="Zerar todas as compras e liberar os 300 números"
+            title="Zerar todas as compras e liberar os 1000 números"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Zerar Compras</span>
@@ -393,7 +393,7 @@ export default function AdminDashboard() {
             Números Pagos / Vendidos
           </span>
           <p className="text-2xl sm:text-3xl font-black font-mono text-white mt-1">
-            {totalSold.toLocaleString('pt-BR')} / 300
+            {totalSold.toLocaleString('pt-BR')} / {(campaigns[0]?.total_tickets || 1000).toLocaleString('pt-BR')}
           </p>
           <p className="text-[11px] text-neutral-500 mt-1 font-mono">
             Baixa atômica no banco de dados
@@ -617,7 +617,7 @@ export default function AdminDashboard() {
                               orderId: ord.id,
                               selectedNumbers: ord.selected_numbers || [],
                               totalAmount: ord.total_amount,
-                              totalTickets: 300
+                              totalTickets: campaigns[0]?.total_tickets || 1000
                             })
                           )}
                           target="_blank"

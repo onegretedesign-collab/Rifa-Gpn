@@ -1,6 +1,6 @@
 /**
  * Utility functions for Rifas GPN
- * Includes ticket generation (1 to 300 numbers), phone formatting, currency formatting, and Pix payload generation.
+ * Includes ticket generation (1 to 1000 numbers), phone formatting, currency formatting, and Pix payload generation.
  */
 
 export function cleanPhone(raw: string): string {
@@ -78,7 +78,7 @@ export interface RaffleProgressInfo {
   percent: number;
 }
 
-export function calculateProgress(soldCount: number, totalTickets: number = 300, pricePerTicket: number = 50): RaffleProgressInfo {
+export function calculateProgress(soldCount: number, totalTickets: number = 1000, pricePerTicket: number = 50): RaffleProgressInfo {
   const safeTotal = Math.max(1, totalTickets);
   const safeSold = Math.max(0, Math.min(soldCount, safeTotal));
   const metaTotal = safeTotal * pricePerTicket;
@@ -101,7 +101,7 @@ export function calculateProgress(soldCount: number, totalTickets: number = 300,
  */
 export function generateRaffleTickets(
   count: number,
-  totalTickets: number = 300,
+  totalTickets: number = 1000,
   unavailableNumbers: Set<number> | number[] = []
 ): number[] {
   const unavailable = unavailableNumbers instanceof Set 
@@ -231,7 +231,7 @@ export function generateWhatsAppTicketMessage({
   orderId,
   selectedNumbers,
   totalAmount,
-  totalTickets = 300
+  totalTickets = 1000
 }: WhatsAppMessageParams): string {
   const formattedNumbers = formatTicketList(selectedNumbers);
   const count = selectedNumbers?.length || 0;

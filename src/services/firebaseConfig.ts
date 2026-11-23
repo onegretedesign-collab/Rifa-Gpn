@@ -52,14 +52,14 @@ export interface Ticket {
 const STORAGE_KEY_PREFIX = 'rifas_gpn_db_';
 const BROADCAST_EVENT = 'rifas_gpn_db_update';
 
-// Seed campaign: Show Completo do Grupo Part Negra (300 numbers, R$ 59,90)
+// Seed campaign: Show Completo do Grupo Part Negra (1000 numbers, R$ 59,90)
 const DEFAULT_CAMPAIGNS: Campaign[] = [
   {
     id: 'camp_part_negra',
     title: 'Show Completo do Grupo Part Negra',
     description: 'Que tal ter um show completo do Grupo Part Negra para seu evento, sua confraternização por apenas R$ 59,90 por número! Podendo escolher a data que preferir!',
     price_per_ticket: 59.90,
-    total_tickets: 300,
+    total_tickets: 1000,
     imageUrl: 'https://i.postimg.cc/PqCc2GLm/fundo.png',
     status: 'active',
     createdAt: new Date().toISOString(),
@@ -92,8 +92,14 @@ function setStoredData<T>(collectionName: string, data: T[]) {
 
 // In-memory active stores
 const initialCampaigns = getStoredData('campaigns', DEFAULT_CAMPAIGNS).map((c: any) => {
-  if (c.id === 'camp_part_negra' && (c.imageUrl?.includes('unsplash') || !c.imageUrl)) {
-    return { ...c, imageUrl: 'https://i.postimg.cc/PqCc2GLm/fundo.png' };
+  if (c.id === 'camp_part_negra') {
+    return {
+      ...c,
+      total_tickets: 1000,
+      imageUrl: (c.imageUrl?.includes('unsplash') || !c.imageUrl)
+        ? 'https://i.postimg.cc/PqCc2GLm/fundo.png'
+        : c.imageUrl
+    };
   }
   return c;
 });

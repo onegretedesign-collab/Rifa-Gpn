@@ -43,6 +43,7 @@ test('formatTicketNumber pads numbers to specified digits (default 3)', () => {
   assert.equal(formatTicketNumber(7), '007');
   assert.equal(formatTicketNumber(42), '042');
   assert.equal(formatTicketNumber(300), '300');
+  assert.equal(formatTicketNumber(1000), '1000');
   assert.equal(formatTicketNumber(9, 4), '0009');
 });
 
@@ -55,36 +56,36 @@ test('calculateTotal correctly calculates count times price', () => {
 });
 
 test('calculateProgress calculates metaTotal, arrecadado, faltamVerba, faltamNumeros, percent', () => {
-  // 30 sold out of 300 at R$ 50 each
-  const prog = calculateProgress(30, 300, 50);
-  assert.equal(prog.metaTotal, 15000);
-  assert.equal(prog.arrecadado, 1500);
-  assert.equal(prog.faltamVerba, 13500);
-  assert.equal(prog.faltamNumeros, 270);
+  // 100 sold out of 1000 at R$ 50 each
+  const prog = calculateProgress(100, 1000, 50);
+  assert.equal(prog.metaTotal, 50000);
+  assert.equal(prog.arrecadado, 5000);
+  assert.equal(prog.faltamVerba, 45000);
+  assert.equal(prog.faltamNumeros, 900);
   assert.equal(prog.percent, 10.0);
 
-  // 300 sold out of 300 (completed)
-  const progFull = calculateProgress(300, 300, 50);
-  assert.equal(progFull.metaTotal, 15000);
-  assert.equal(progFull.arrecadado, 15000);
+  // 1000 sold out of 1000 (completed)
+  const progFull = calculateProgress(1000, 1000, 50);
+  assert.equal(progFull.metaTotal, 50000);
+  assert.equal(progFull.arrecadado, 50000);
   assert.equal(progFull.faltamVerba, 0);
   assert.equal(progFull.faltamNumeros, 0);
   assert.equal(progFull.percent, 100);
 });
 
-test('generateRaffleTickets generates unique random tickets from 1 to 300 avoiding unavailable ones', () => {
+test('generateRaffleTickets generates unique random tickets from 1 to 1000 avoiding unavailable ones', () => {
   const unavailable = [1, 2, 3];
-  const tickets = generateRaffleTickets(5, 300, unavailable);
-  assert.equal(tickets.length, 5);
+  const tickets = generateRaffleTickets(10, 1000, unavailable);
+  assert.equal(tickets.length, 10);
   
   // All should be distinct
   const unique = new Set(tickets);
-  assert.equal(unique.size, 5);
+  assert.equal(unique.size, 10);
 
   // None should be in unavailable
   for (const t of tickets) {
     assert.ok(!unavailable.includes(t), `Ticket ${t} should not be unavailable`);
-    assert.ok(t >= 1 && t <= 300, `Ticket ${t} should be between 1 and 300`);
+    assert.ok(t >= 1 && t <= 1000, `Ticket ${t} should be between 1 and 1000`);
   }
 });
 
@@ -115,7 +116,7 @@ test('generatePixCode generates valid code string with amount and title', () => 
 });
 
 test('formatTicketList formats and sorts ticket numbers with leading zeros', () => {
-  assert.equal(formatTicketList([42, 7, 300]), '007, 042, 300');
+  assert.equal(formatTicketList([42, 7, 1000]), '007, 042, 1000');
   assert.equal(formatTicketList([]), '');
 });
 
@@ -123,18 +124,18 @@ test('generateWhatsAppTicketMessage includes all 4 user required points', () => 
   const message = generateWhatsAppTicketMessage({
     buyerName: 'João da Silva',
     orderId: 'abc123xyz',
-    selectedNumbers: [5, 42, 100],
-    totalAmount: 150,
-    totalTickets: 300
+    selectedNumbers: [5, 42, 1000],
+    totalAmount: 179.7,
+    totalTickets: 1000
   });
 
   // 1. Chosen numbers formatted to be saved
-  assert.ok(message.includes('005, 042, 100'), 'Must contain the formatted ticket numbers');
+  assert.ok(message.includes('005, 042, 1000'), 'Must contain the formatted ticket numbers');
   assert.ok(message.includes('SEUS NÚMEROS ESCOLHIDOS (3)'), 'Must mention count of chosen numbers');
 
   // 2. Explaining that it will be drawn at the end of all numbers sold
   assert.ok(
-    message.toLowerCase().includes('final da compra de todos os 300 números'),
+    message.toLowerCase().includes('final da compra de todos os 1000 números'),
     'Must explain that draw happens when all numbers are sold'
   );
 

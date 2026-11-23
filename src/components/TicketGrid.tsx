@@ -12,15 +12,30 @@ interface TicketGridProps {
 }
 
 export default function TicketGrid({
-  totalTickets = 300,
+  totalTickets = 1000,
   selectedNumbers,
   paidNumbers = new Set(),
   unavailableNumbers,
   onToggleNumber,
   pricePerTicket
 }: TicketGridProps) {
-  const [activeRange, setActiveRange] = useState<'all' | '1-100' | '101-200' | '201-300'>('all');
+  const [activeRange, setActiveRange] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
+
+  const rangeTabs = useMemo(() => {
+    const step = 100;
+    const tabs: Array<{ id: string; label: string; start: number; end: number }> = [];
+    for (let start = 1; start <= totalTickets; start += step) {
+      const end = Math.min(start + step - 1, totalTickets);
+      tabs.push({
+        id: `${start}-${end}`,
+        label: `${formatTicketNumber(start)} - ${formatTicketNumber(end)}`,
+        start,
+        end
+      });
+    }
+    return tabs;
+  }, [totalTickets]);
 
   const effectiveUnavailable = useMemo(() => {
     return unavailableNumbers || paidNumbers;
@@ -52,15 +67,12 @@ export default function TicketGrid({
     let start = 1;
     let end = totalTickets;
 
-    if (activeRange === '1-100') {
-      start = 1;
-      end = Math.min(100, totalTickets);
-    } else if (activeRange === '101-200') {
-      start = 101;
-      end = Math.min(200, totalTickets);
-    } else if (activeRange === '201-300') {
-      start = 201;
-      end = Math.min(300, totalTickets);
+    if (activeRange !== 'all') {
+      const matchedTab = rangeTabs.find((tab) => tab.id === activeRange);
+      if (matchedTab) {
+        start = matchedTab.start;
+        end = matchedTab.end;
+      }
     }
 
     const result: number[] = [];
@@ -68,7 +80,7 @@ export default function TicketGrid({
       result.push(i);
     }
     return result;
-  }, [searchQuery, activeRange, totalTickets]);
+  }, [searchQuery, activeRange, totalTickets, rangeTabs]);
 
   return (
     <div className="bg-neutral-900 border border-neutral-800 rounded-3xl p-4 sm:p-6 shadow-2xl space-y-4">
@@ -100,93 +112,74 @@ export default function TicketGrid({
       </div>
 
       {/* Live Counter Badges: Disponíveis, Vendidos, Escolhidos */}
-      <div className="grid grid-cols-3 gap-1.5">
+      <div className="grid grid-cols-3 gap-1 sm:gap-1.5">
         {/* Disponíveis */}
-        <div className="px-1.5 py-1.5 rounded-xl bg-neutral-950 border border-neutral-800 flex items-center justify-between gap-1 shadow-sm">
+        <div className="px-1.5 py-1.5 rounded-xl bg-neutral-950 border border-neutral-800 flex items-center justify-between gap-0.5 sm:gap-1 shadow-sm">
           <div className="flex items-center gap-1 min-w-0">
             <span className="w-1.5 h-1.5 rounded-full bg-neutral-500 shrink-0" />
-            <span className="text-neutral-400 font-semibold text-[8.5px] tracking-tight whitespace-nowrap">
+            <span className="text-neutral-400 font-semibold text-[7.5px] sm:text-[8.5px] tracking-tight whitespace-nowrap">
               Disponíveis
             </span>
           </div>
-          <span className="font-mono font-bold text-emerald-400 text-[10.5px] shrink-0">
+          <span className="font-mono font-bold text-emerald-400 text-[9.5px] sm:text-[10.5px] shrink-0">
             {availableCount}
           </span>
         </div>
 
         {/* Vendidos */}
-        <div className="px-1.5 py-1.5 rounded-xl bg-red-950/20 border border-red-500/30 flex items-center justify-between gap-1 shadow-sm">
+        <div className="px-1.5 py-1.5 rounded-xl bg-red-950/20 border border-red-500/30 flex items-center justify-between gap-0.5 sm:gap-1 shadow-sm">
           <div className="flex items-center gap-1 min-w-0">
             <span className="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0" />
-            <span className="text-red-300 font-semibold text-[8.5px] tracking-tight whitespace-nowrap">
+            <span className="text-red-300 font-semibold text-[7.5px] sm:text-[8.5px] tracking-tight whitespace-nowrap">
               Vendidos
             </span>
           </div>
-          <span className="font-mono font-bold text-red-400 text-[10.5px] shrink-0">
+          <span className="font-mono font-bold text-red-400 text-[9.5px] sm:text-[10.5px] shrink-0">
             {soldCount}
           </span>
         </div>
 
         {/* Escolhidos */}
-        <div className="px-1.5 py-1.5 rounded-xl bg-emerald-950/20 border border-emerald-500/30 flex items-center justify-between gap-1 shadow-sm">
+        <div className="px-1.5 py-1.5 rounded-xl bg-emerald-950/20 border border-emerald-500/30 flex items-center justify-between gap-0.5 sm:gap-1 shadow-sm">
           <div className="flex items-center gap-1 min-w-0">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
-            <span className="text-emerald-300 font-semibold text-[8.5px] tracking-tight whitespace-nowrap">
+            <span className="text-emerald-300 font-semibold text-[7.5px] sm:text-[8.5px] tracking-tight whitespace-nowrap">
               Escolhidos
             </span>
           </div>
-          <span className="font-mono font-bold text-emerald-400 text-[10.5px] shrink-0">
+          <span className="font-mono font-bold text-emerald-400 text-[9.5px] sm:text-[10.5px] shrink-0">
             {selectedNumbers.length}
           </span>
         </div>
       </div>
 
       {/* Quick Interval Range Filter Tabs */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1 text-xs font-mono">
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1.5 text-xs font-mono">
         <button
           type="button"
           onClick={() => { setActiveRange('all'); setSearchQuery(''); }}
-          className={`px-3.5 py-1.5 rounded-xl transition cursor-pointer font-bold ${
+          className={`px-3 py-1.5 rounded-xl transition cursor-pointer font-bold shrink-0 whitespace-nowrap ${
             activeRange === 'all' && searchQuery === ''
               ? 'bg-emerald-500 text-neutral-950 shadow-md shadow-emerald-500/20'
               : 'bg-neutral-950 text-neutral-400 hover:text-white border border-neutral-800'
           }`}
         >
-          Todos (300)
+          Todos ({totalTickets})
         </button>
-        <button
-          type="button"
-          onClick={() => { setActiveRange('1-100'); setSearchQuery(''); }}
-          className={`px-3.5 py-1.5 rounded-xl transition cursor-pointer font-bold ${
-            activeRange === '1-100' && searchQuery === ''
-              ? 'bg-emerald-500 text-neutral-950 shadow-md shadow-emerald-500/20'
-              : 'bg-neutral-950 text-neutral-400 hover:text-white border border-neutral-800'
-          }`}
-        >
-          001 - 100
-        </button>
-        <button
-          type="button"
-          onClick={() => { setActiveRange('101-200'); setSearchQuery(''); }}
-          className={`px-3.5 py-1.5 rounded-xl transition cursor-pointer font-bold ${
-            activeRange === '101-200' && searchQuery === ''
-              ? 'bg-emerald-500 text-neutral-950 shadow-md shadow-emerald-500/20'
-              : 'bg-neutral-950 text-neutral-400 hover:text-white border border-neutral-800'
-          }`}
-        >
-          101 - 200
-        </button>
-        <button
-          type="button"
-          onClick={() => { setActiveRange('201-300'); setSearchQuery(''); }}
-          className={`px-3.5 py-1.5 rounded-xl transition cursor-pointer font-bold ${
-            activeRange === '201-300' && searchQuery === ''
-              ? 'bg-emerald-500 text-neutral-950 shadow-md shadow-emerald-500/20'
-              : 'bg-neutral-950 text-neutral-400 hover:text-white border border-neutral-800'
-          }`}
-        >
-          201 - 300
-        </button>
+        {rangeTabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => { setActiveRange(tab.id); setSearchQuery(''); }}
+            className={`px-3 py-1.5 rounded-xl transition cursor-pointer font-bold shrink-0 whitespace-nowrap ${
+              activeRange === tab.id && searchQuery === ''
+                ? 'bg-emerald-500 text-neutral-950 shadow-md shadow-emerald-500/20'
+                : 'bg-neutral-950 text-neutral-400 hover:text-white border border-neutral-800'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
       </div>
 
       {/* Numbers Grid in Standard Compact Layout */}
@@ -201,7 +194,7 @@ export default function TicketGrid({
               type="button"
               disabled={isTaken}
               onClick={() => onToggleNumber(num)}
-              className={`py-2 px-1 text-center font-mono text-xs font-bold rounded-xl flex items-center justify-center relative cursor-pointer transition-all ${
+              className={`py-2 px-0.5 text-center font-mono text-[11px] font-bold rounded-xl flex items-center justify-center relative cursor-pointer transition-all ${
                 isTaken
                   ? 'bg-red-950/40 text-red-400 line-through cursor-not-allowed border border-red-500/30 opacity-75'
                   : isSelected

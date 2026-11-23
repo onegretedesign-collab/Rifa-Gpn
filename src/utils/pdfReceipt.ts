@@ -205,7 +205,7 @@ export function generateReceiptPdf(order: ReceiptPdfData): jsPDF {
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.setTextColor(71, 85, 105);
-  doc.text('1. O sorteio oficial será realizado após a venda e quitação de todos os 300 números da rifa.', margin + 5, y + 15);
+  doc.text('1. O sorteio oficial será realizado após a venda e quitação de todos os 1000 números da rifa.', margin + 5, y + 15);
   doc.text('2. Guarde este comprovante em PDF e seus números para conferência oficial no dia da apuração.', margin + 5, y + 22);
   doc.text('3. O participante será notificado no WhatsApp sobre a data e horário da transmissão ao vivo do sorteio.', margin + 5, y + 29);
 

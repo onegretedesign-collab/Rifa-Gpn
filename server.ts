@@ -26,7 +26,7 @@ const DEFAULT_CAMPAIGN = {
   title: 'Show Completo do Grupo Part Negra',
   description: 'Que tal ter um show completo do Grupo Part Negra para seu evento, sua confraternização por apenas R$ 59,90 por número! Podendo escolher a data que preferir!',
   price_per_ticket: 59.90,
-  total_tickets: 300,
+  total_tickets: 1000,
   imageUrl: 'https://i.postimg.cc/PqCc2GLm/fundo.png',
   status: 'active',
   createdAt: new Date().toISOString(),
@@ -48,11 +48,12 @@ function loadStore(): ServerStore {
     if (fs.existsSync(STORE_FILE)) {
       const raw = fs.readFileSync(STORE_FILE, 'utf-8');
       const parsed = JSON.parse(raw);
-      // Ensure campaign has 59.90 price
+      // Ensure campaign has 59.90 price and 1000 tickets
       if (Array.isArray(parsed.campaigns)) {
         const camp = parsed.campaigns.find((c: any) => c.id === 'camp_part_negra');
         if (camp) {
           camp.price_per_ticket = 59.90;
+          camp.total_tickets = 1000;
         } else {
           parsed.campaigns = [DEFAULT_CAMPAIGN];
         }
@@ -135,7 +136,7 @@ function getPublicState() {
     }
   }
 
-  const total = store.campaigns[0]?.total_tickets || 300;
+  const total = store.campaigns[0]?.total_tickets || 1000;
   const soldArray = Array.from(soldTickets).sort((a, b) => a - b);
   const reservedArray = Array.from(reservedTickets).sort((a, b) => a - b);
 

@@ -64,7 +64,7 @@ export default function ReceiptScreen() {
     orderId: order.id,
     selectedNumbers: order.selected_numbers || [],
     totalAmount: order.total_amount,
-    totalTickets: 300,
+    totalTickets: 1000,
   }) : '';
 
   const whatsappLink = order ? generateWhatsAppLink(order.buyer_phone, whatsappMessage) : '#';
@@ -350,7 +350,7 @@ export default function ReceiptScreen() {
             <div className="space-y-2 text-[11px] text-neutral-400 leading-relaxed font-sans">
               <div className="flex items-start gap-2">
                 <span className="text-emerald-400 font-bold">1.</span>
-                <span><strong>Final da compra de todos os números:</strong> O sorteio oficial será realizado após o encerramento da compra de todos os 300 números da rifa.</span>
+                <span><strong>Final da compra de todos os números:</strong> O sorteio oficial será realizado após o encerramento da compra de todos os 1000 números da rifa.</span>
               </div>
               <div className="flex items-start gap-2">
                 <span className="text-emerald-400 font-bold">2.</span>

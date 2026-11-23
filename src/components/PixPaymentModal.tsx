@@ -149,7 +149,7 @@ export default function PixPaymentModal({
     orderId: pixData.payment_id ? String(pixData.payment_id) : undefined,
     selectedNumbers: rawNumbers.map(n => Number(n)).filter(n => !isNaN(n)),
     totalAmount: pixData.valor,
-    totalTickets: 300
+    totalTickets: 1000
   }) : '';
 
   const waLink = pixData?.comprador_telefone 

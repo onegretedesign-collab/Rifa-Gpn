@@ -111,7 +111,7 @@ export default function Home() {
     };
   }, [campaign?.id]);
 
-  const totalTickets = campaign?.total_tickets || 300;
+  const totalTickets = campaign?.total_tickets || 1000;
   const pricePerTicket = Number(campaign?.price_per_ticket || 59.90);
 
   // Progress of funds and remaining numbers
@@ -600,7 +600,7 @@ export default function Home() {
                 <CheckCircle2 className="w-6 h-6 text-emerald-400 mx-auto" />
                 <p className="text-xs font-bold text-white">Rifa 100% Concluída!</p>
                 <p className="text-[11px] text-neutral-400">
-                  Todos os 300 números foram cumpridos. Acompanhe o sorteio pela Loteria Federal!
+                  Todos os {totalTickets} números foram cumpridos. Acompanhe o sorteio pela Loteria Federal!
                 </p>
               </div>
             ) : (

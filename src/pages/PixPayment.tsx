@@ -100,7 +100,7 @@ export default function PixPayment() {
         orderId: order.id || orderId,
         selectedNumbers: order.selected_numbers || [],
         totalAmount: order.total_amount,
-        totalTickets: 300
+        totalTickets: 1000
       });
       const waUrl = generateWhatsAppLink(order.buyer_phone, waMsg);
 
@@ -198,7 +198,7 @@ export default function PixPayment() {
       orderId: order.id || orderId,
       selectedNumbers: order.selected_numbers || [],
       totalAmount: order.total_amount,
-      totalTickets: 300
+      totalTickets: 1000
     });
     const waUrl = generateWhatsAppLink(order.buyer_phone, waMsg);
 
@@ -289,7 +289,7 @@ export default function PixPayment() {
 
           {/* Live draw rule note */}
           <p className="text-[10px] text-neutral-500 leading-relaxed font-sans pt-2 border-t border-neutral-800">
-            O sorteio oficial será realizado após a venda de todos os 300 números. Você receberá o aviso do sorteio ao vivo pelo WhatsApp cadastrado.
+            O sorteio oficial será realizado após a venda de todos os 1000 números. Você receberá o aviso do sorteio ao vivo pelo WhatsApp cadastrado.
           </p>
         </div>
       </div>
