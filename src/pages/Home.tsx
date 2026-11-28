@@ -3,7 +3,7 @@ import { useNavigate, Link } from 'react-router-dom';
 import { collection, query, where, addDoc, serverTimestamp, onSnapshot, doc } from 'firebase/firestore';
 import { db, Campaign, simulatePixPaymentConfirmation, markOrderAsPaid } from '../services/firebaseConfig';
 import { Ticket as TicketIcon, Sparkles, Search, ShieldCheck, Loader2, Grid, Zap, Calendar, Music, TrendingUp, AlertCircle, CheckCircle2, Share2, MessageCircle, Copy, Check, X, Mail, CreditCard } from 'lucide-react';
-import { formatCurrency, formatPhone, formatTicketNumber, generateRaffleTickets, generatePixCode, calculateProgress, formatCpf, cleanCpf, validateEmail, validateCpf } from '../utils/raffle';
+import { formatCurrency, formatPhone, formatTicketNumber, generateRaffleTickets, generatePixCode, calculateProgress, formatCpf, cleanCpf, validateEmail, validateCpf, calculateTicketPricing, BASE_TICKET_PRICE, BULK_TICKET_PRICE, BULK_DISCOUNT_MIN_EXCLUSIVE, DRAW_ANNOUNCEMENT_THRESHOLD_PERCENT } from '../utils/raffle';
 import TicketGrid from '../components/TicketGrid';
 import { useToast } from '../components/Toast';
 import PixPaymentModal, { PixData } from '../components/PixPaymentModal';
@@ -112,14 +112,15 @@ export default function Home() {
   }, [campaign?.id]);
 
   const totalTickets = campaign?.total_tickets || 1000;
-  const pricePerTicket = Number(campaign?.price_per_ticket || 59.90);
+  const pricePerTicket = Number(campaign?.price_per_ticket || BASE_TICKET_PRICE);
+  const bulkPricePerTicket = Number(campaign?.bulk_price_per_ticket ?? BULK_TICKET_PRICE);
+  const bulkMinExclusive = Number(campaign?.bulk_min_exclusive ?? BULK_DISCOUNT_MIN_EXCLUSIVE);
 
   // Progress of funds and remaining numbers
+  const soldCount = Math.max(paidNumbersCount, unavailableNumbers.size);
   const progress = useMemo(() => {
-    // Number of taken/fulfilled numbers
-    const sold = Math.max(paidNumbersCount, unavailableNumbers.size);
-    return calculateProgress(sold, totalTickets, pricePerTicket);
-  }, [paidNumbersCount, unavailableNumbers.size, totalTickets, pricePerTicket]);
+    return calculateProgress(soldCount, totalTickets, pricePerTicket);
+  }, [soldCount, totalTickets, pricePerTicket]);
 
   const remainingAvailable = Math.max(0, totalTickets - unavailableNumbers.size);
   const isSoldOut = remainingAvailable === 0;
@@ -127,7 +128,7 @@ export default function Home() {
   // Share functionality
   const shareUrl = typeof window !== 'undefined' ? window.location.href : '';
   const shareTitle = campaign?.title || 'Show Completo do Grupo Part Negra - Rifa Oficial';
-  const shareMessage = `*${shareTitle}!* 🎶\nQue tal ter um show completo do Grupo Part Negra para seu evento ou confraternização por apenas R$ 59,90 por número!\n\nGaranta já o seu número da sorte antes que acabe:\n${shareUrl}`;
+  const shareMessage = `*${shareTitle}!* 🎶\nQue tal ter um show completo do Grupo Part Negra para seu evento ou confraternização por apenas R$ ${formatCurrency(pricePerTicket)} por número (e acima de ${bulkMinExclusive} números sai por R$ ${formatCurrency(bulkPricePerTicket)} cada)!\n\nGaranta já o seu número da sorte antes que acabe:\n${shareUrl}`;
 
   const handleShareNativeOrModal = async () => {
     if (navigator.share) {
@@ -308,7 +309,11 @@ export default function Home() {
     const picked = generateRaffleTickets(capped, totalTickets, unavailableNumbers);
     setManualSelectedNumbers(picked);
     setTicketsCount(picked.length);
-    toast.success(`${picked.length} número(s) selecionado(s) automaticamente na grade! Total: R$ ${formatCurrency(picked.length * pricePerTicket)}`, 'Seleção Automática');
+    const quickPricing = calculateTicketPricing(picked.length, pricePerTicket, bulkPricePerTicket, bulkMinExclusive);
+    toast.success(
+      `${picked.length} número(s) selecionado(s) na grade! Total: R$ ${formatCurrency(quickPricing.total)}${quickPricing.hasBulkDiscount ? ` (R$ ${formatCurrency(quickPricing.unitPrice)} cada)` : ''}`,
+      'Seleção Automática'
+    );
   };
 
   const handleRandomize = () => {
@@ -331,9 +336,11 @@ export default function Home() {
     ? manualSelectedNumbers.length 
     : Math.min(ticketsCount, remainingAvailable);
 
-  const totalAmount = campaign 
-    ? effectiveCount * pricePerTicket
-    : 0;
+  const pricing = useMemo(() => {
+    return calculateTicketPricing(effectiveCount, pricePerTicket, bulkPricePerTicket, bulkMinExclusive);
+  }, [effectiveCount, pricePerTicket, bulkPricePerTicket, bulkMinExclusive]);
+
+  const totalAmount = campaign ? pricing.total : 0;
 
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -518,9 +525,21 @@ export default function Home() {
                 <span>Podendo escolher a data que preferir!</span>
               </div>
 
-              {/* Frase Solicitada com R$ 59,90 */}
-              <div className="mt-3.5 p-3.5 rounded-2xl bg-neutral-950 border border-neutral-800 text-xs text-neutral-300 leading-relaxed font-medium">
-                Que tal ter um show completo do <strong className="text-white">Grupo Part Negra</strong> para seu evento, sua confraternização por apenas <strong className="text-emerald-400 font-mono font-bold">R$ 59,90 por número</strong>!
+              {/* Frase Solicitada com Valores Promocionais */}
+              <div className="mt-3.5 p-3.5 rounded-2xl bg-neutral-950 border border-neutral-800 text-xs text-neutral-300 leading-relaxed font-medium space-y-2.5">
+                <p>
+                  Que tal ter um show completo do <strong className="text-white">Grupo Part Negra</strong> para seu evento, sua confraternização por apenas <strong className="text-emerald-400 font-mono font-bold">R$ {formatCurrency(pricePerTicket)} por número</strong>!
+                </p>
+                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-neutral-800/80">
+                  <div className="p-2 rounded-xl bg-neutral-900/90 border border-neutral-800 flex flex-col">
+                    <span className="text-[10px] text-neutral-400 font-semibold">1 a {bulkMinExclusive} números</span>
+                    <span className="text-sm font-black font-mono text-white">R$ {formatCurrency(pricePerTicket)}<span className="text-[10px] font-normal text-neutral-400"> /cada</span></span>
+                  </div>
+                  <div className="p-2 rounded-xl bg-emerald-950/35 border border-emerald-500/40 flex flex-col relative">
+                    <span className="text-[10px] text-emerald-300 font-bold">Acima de {bulkMinExclusive} números</span>
+                    <span className="text-sm font-black font-mono text-emerald-400">R$ {formatCurrency(bulkPricePerTicket)}<span className="text-[10px] font-normal text-emerald-300/80"> /cada</span></span>
+                  </div>
+                </div>
               </div>
 
               {/* Barra de Ações: Compartilhar Rifa */}
@@ -553,25 +572,76 @@ export default function Home() {
                 </button>
               </div>
 
-              {/* BARRA DE PROGRESSO */}
-              <div className="mt-5 p-4 rounded-2xl bg-neutral-950 border border-neutral-800/90 space-y-2.5">
+              {/* BARRA DE PROGRESSO COM MARCAÇÃO DE 70% PARA DATA DO SORTEIO */}
+              <div className="mt-4 p-4 rounded-2xl bg-neutral-950 border border-neutral-800/90 space-y-2.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-bold text-neutral-200 flex items-center gap-1.5">
                     <TrendingUp className="w-4 h-4 text-emerald-400" />
-                    Progresso da Rifa
+                    Progresso das Vendas
                   </span>
-                  <span className="font-mono font-black text-emerald-400 text-xs px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20">
-                    {progress.percent}%
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] font-mono text-neutral-400">
+                      {soldCount}/{totalTickets}
+                    </span>
+                    <span className="font-mono font-black text-emerald-400 text-xs px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20">
+                      {progress.percent}%
+                    </span>
+                  </div>
                 </div>
 
-                {/* Progress Bar Track */}
-                <div className="w-full h-3.5 bg-neutral-900 rounded-full overflow-hidden p-0.5 border border-neutral-800 relative">
-                  <div
-                    className="h-full bg-gradient-to-r from-emerald-600 via-emerald-400 to-emerald-300 rounded-full transition-all duration-700 relative shadow-lg shadow-emerald-500/30"
-                    style={{ width: `${Math.max(4, progress.percent)}%` }}
-                  >
-                    <div className="absolute inset-0 bg-white/20 animate-pulse rounded-full" />
+                {/* Progress Bar Track with 70% milestone marker */}
+                <div className="relative pt-1">
+                  <div className="w-full h-3.5 bg-neutral-900 rounded-full overflow-hidden p-0.5 border border-neutral-800 relative">
+                    <div
+                      className="h-full bg-gradient-to-r from-emerald-600 via-emerald-400 to-emerald-300 rounded-full transition-all duration-700 relative shadow-lg shadow-emerald-500/30"
+                      style={{ width: `${progress.percent > 0 ? Math.max(3, progress.percent) : 0}%` }}
+                    >
+                      {progress.percent > 0 && (
+                        <div className="absolute inset-0 bg-white/20 animate-pulse rounded-full" />
+                      )}
+                    </div>
+                    {/* 70% Milestone Divider inside track */}
+                    <div
+                      className="absolute top-0 bottom-0 w-0.5 bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.9)] z-10"
+                      style={{ left: `${DRAW_ANNOUNCEMENT_THRESHOLD_PERCENT}%` }}
+                      title="Meta de 70%: divulgação da data do sorteio"
+                    />
+                  </div>
+
+                  {/* Scale Labels */}
+                  <div className="relative flex items-center justify-between text-[10px] font-mono text-neutral-500 mt-1.5">
+                    <span>0%</span>
+                    <span
+                      className="absolute -translate-x-1/2 font-bold text-amber-400"
+                      style={{ left: `${DRAW_ANNOUNCEMENT_THRESHOLD_PERCENT}%` }}
+                    >
+                      Meta 70%
+                    </span>
+                    <span>100%</span>
+                  </div>
+                </div>
+
+                {/* Draw Date Announcement Rule Banner */}
+                <div className={`p-2.5 rounded-xl border text-[11px] leading-snug flex items-start gap-2 ${
+                  progress.drawDateUnlocked
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                    : 'bg-amber-500/10 border-amber-500/25 text-amber-300'
+                }`}>
+                  {progress.drawDateUnlocked ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                  ) : (
+                    <Calendar className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  )}
+                  <div>
+                    {progress.drawDateUnlocked ? (
+                      <span>
+                        <strong className="text-emerald-200">Meta de 70% atingida!</strong> A data oficial do sorteio será divulgada em breve!
+                      </span>
+                    ) : (
+                      <span>
+                        Quando chegar a <strong className="text-amber-200">70% das vendas</strong> será divulgada a data oficial do sorteio!
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -623,23 +693,38 @@ export default function Home() {
                     </button>
                   </div>
 
-                  {/* Quick Select Buttons: +1, +3, +5, +10 */}
+                  {/* Quick Select Buttons: +1, +3, +6 (Promo), +10 (Promo) */}
                   <div className="grid grid-cols-4 gap-2">
-                    {[1, 3, 5, 10].map((qty) => (
-                      <button
-                        key={qty}
-                        type="button"
-                        disabled={remainingAvailable < qty}
-                        onClick={() => handleQuickQty(qty)}
-                        className={`py-2.5 rounded-xl font-mono text-xs font-bold transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${
-                          effectiveCount === qty
-                            ? 'bg-emerald-500 text-neutral-950 shadow-md shadow-emerald-500/25 scale-[1.02]'
-                            : 'bg-neutral-900 border border-neutral-800 text-neutral-300 hover:border-neutral-700 hover:text-white'
-                        }`}
-                      >
-                        +{qty}
-                      </button>
-                    ))}
+                    {[1, 3, 6, 10].map((qty) => {
+                      const isBulkOption = qty > bulkMinExclusive;
+                      const isActive = effectiveCount === qty;
+                      return (
+                        <button
+                          key={qty}
+                          type="button"
+                          disabled={remainingAvailable < qty}
+                          onClick={() => handleQuickQty(qty)}
+                          className={`py-2 px-1 rounded-xl font-mono transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed flex flex-col items-center justify-center ${
+                            isActive
+                              ? 'bg-emerald-500 text-neutral-950 shadow-md shadow-emerald-500/25 scale-[1.02]'
+                              : isBulkOption
+                              ? 'bg-emerald-950/30 border border-emerald-500/35 text-emerald-300 hover:border-emerald-400 hover:text-white'
+                              : 'bg-neutral-900 border border-neutral-800 text-neutral-300 hover:border-neutral-700 hover:text-white'
+                          }`}
+                        >
+                          <span className="text-xs font-black">+{qty}</span>
+                          <span className={`text-[9px] font-semibold mt-0.5 ${
+                            isActive
+                              ? 'text-neutral-900'
+                              : isBulkOption
+                              ? 'text-emerald-400'
+                              : 'text-neutral-500'
+                          }`}>
+                            R$ {isBulkOption ? formatCurrency(bulkPricePerTicket).replace(',00', '') : formatCurrency(pricePerTicket).replace(',00', '')}/un
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -683,7 +768,7 @@ export default function Home() {
                     selectedNumbers={manualSelectedNumbers}
                     unavailableNumbers={unavailableNumbers}
                     onToggleNumber={handleToggleNumber}
-                    pricePerTicket={pricePerTicket}
+                    pricePerTicket={pricing.unitPrice}
                   />
                 </div>
               </div>
@@ -759,13 +844,25 @@ export default function Home() {
                 )}
 
                 {/* Total Calculation Bar */}
-                <div className="p-3.5 bg-neutral-950 rounded-2xl border border-neutral-800/80 flex items-center justify-between text-xs font-mono">
-                  <span className="text-neutral-400">
-                    {effectiveCount} número(s) x R$ {formatCurrency(pricePerTicket)}
-                  </span>
-                  <span className="font-bold text-white text-base">
-                    Total: <span className="text-emerald-400">R$ {formatCurrency(totalAmount)}</span>
-                  </span>
+                <div className="p-3.5 bg-neutral-950 rounded-2xl border border-neutral-800/80 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs font-mono">
+                    <span className="text-neutral-400">
+                      {effectiveCount} número(s) x R$ {formatCurrency(pricing.unitPrice)}
+                    </span>
+                    <span className="font-bold text-white text-base">
+                      Total: <span className="text-emerald-400">R$ {formatCurrency(totalAmount)}</span>
+                    </span>
+                  </div>
+                  {pricing.hasBulkDiscount ? (
+                    <div className="flex items-center justify-between text-[11px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 rounded-xl px-2.5 py-1.5">
+                      <span className="font-bold">Desconto aplicado! R$ {formatCurrency(bulkPricePerTicket)} por número</span>
+                      <span className="font-mono font-bold">-R$ {formatCurrency(pricing.savings)}</span>
+                    </div>
+                  ) : (
+                    <p className="text-[10px] text-neutral-400 font-sans">
+                      Dica: acima de {bulkMinExclusive} números (6 ou mais), cada número sai por <strong className="text-emerald-400 font-mono">R$ {formatCurrency(bulkPricePerTicket)}</strong>!
+                    </p>
+                  )}
                 </div>
 
                 {/* CTA Submit Button */}
@@ -835,7 +932,7 @@ export default function Home() {
                 <div className="overflow-hidden">
                   <p className="text-xs font-bold text-white truncate">{campaign?.title}</p>
                   <p className="text-[11px] text-emerald-400 font-mono font-semibold">
-                    R$ {formatCurrency(pricePerTicket)} por número • {totalTickets} números
+                    R$ {formatCurrency(pricePerTicket)}/un (6+ por R$ {formatCurrency(bulkPricePerTicket)}) • {totalTickets} números
                   </p>
                 </div>
               </div>

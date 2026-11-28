@@ -1,5 +1,5 @@
 import { jsPDF } from 'jspdf';
-import { formatCurrency, formatTicketNumber, formatCpf, formatPhone } from './raffle';
+import { formatCurrency, formatTicketNumber, formatCpf, formatPhone, getUnitTicketPrice } from './raffle';
 
 export interface ReceiptPdfData {
   id: string;
@@ -143,7 +143,11 @@ export function generateReceiptPdf(order: ReceiptPdfData): jsPDF {
   doc.text('Total Pago:', margin, y);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(5, 150, 105);
-  doc.text(`R$ ${formatCurrency(order.total_amount)} (${order.selected_numbers.length} cota(s) a R$ 59,90)`, margin + 30, y);
+  const ticketCount = order.selected_numbers?.length || 0;
+  const unitPrice = ticketCount > 0 && order.total_amount > 0
+    ? order.total_amount / ticketCount
+    : getUnitTicketPrice(ticketCount);
+  doc.text(`R$ ${formatCurrency(order.total_amount)} (${ticketCount} cota(s) a R$ ${formatCurrency(unitPrice)})`, margin + 30, y);
 
   // Section 2: Números da Sorte Box
   y += 14;
@@ -205,7 +209,7 @@ export function generateReceiptPdf(order: ReceiptPdfData): jsPDF {
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.setTextColor(71, 85, 105);
-  doc.text('1. O sorteio oficial será realizado após a venda e quitação de todos os 1000 números da rifa.', margin + 5, y + 15);
+  doc.text('1. Quando atingir 70% das vendas dos 1000 números, será divulgada a data oficial do sorteio.', margin + 5, y + 15);
   doc.text('2. Guarde este comprovante em PDF e seus números para conferência oficial no dia da apuração.', margin + 5, y + 22);
   doc.text('3. O participante será notificado no WhatsApp sobre a data e horário da transmissão ao vivo do sorteio.', margin + 5, y + 29);
 

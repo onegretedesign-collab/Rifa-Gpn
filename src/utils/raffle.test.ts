@@ -6,6 +6,8 @@ import {
   formatCurrency,
   formatTicketNumber,
   calculateTotal,
+  getUnitTicketPrice,
+  calculateTicketPricing,
   calculateProgress,
   generateRaffleTickets,
   validateOrderInput,
@@ -48,29 +50,68 @@ test('formatTicketNumber pads numbers to specified digits (default 3)', () => {
 });
 
 test('calculateTotal correctly calculates count times price', () => {
-  assert.equal(calculateTotal(1, 59.90), 59.90);
-  assert.equal(calculateTotal(2, 59.90), 119.80);
-  assert.equal(calculateTotal(1, 50.0), 50.0);
-  assert.equal(calculateTotal(3, 50.0), 150.0);
-  assert.equal(calculateTotal(10, 50.0), 500.0);
+  assert.equal(calculateTotal(1, 30.0), 30.0);
+  assert.equal(calculateTotal(5, 30.0), 150.0);
+  assert.equal(calculateTotal(6, 20.0), 120.0);
+  assert.equal(calculateTotal(10, 20.0), 200.0);
 });
 
-test('calculateProgress calculates metaTotal, arrecadado, faltamVerba, faltamNumeros, percent', () => {
-  // 100 sold out of 1000 at R$ 50 each
-  const prog = calculateProgress(100, 1000, 50);
-  assert.equal(prog.metaTotal, 50000);
-  assert.equal(prog.arrecadado, 5000);
-  assert.equal(prog.faltamVerba, 45000);
+test('tiered pricing applies R$ 30,00 for 1-5 numbers and R$ 20,00 above 5 numbers', () => {
+  assert.equal(getUnitTicketPrice(1), 30.0);
+  assert.equal(getUnitTicketPrice(5), 30.0);
+  assert.equal(getUnitTicketPrice(6), 20.0);
+  assert.equal(getUnitTicketPrice(10), 20.0);
+
+  const p1 = calculateTicketPricing(1);
+  assert.equal(p1.unitPrice, 30.0);
+  assert.equal(p1.total, 30.0);
+  assert.equal(p1.hasBulkDiscount, false);
+  assert.equal(p1.savings, 0);
+
+  const p5 = calculateTicketPricing(5);
+  assert.equal(p5.unitPrice, 30.0);
+  assert.equal(p5.total, 150.0);
+  assert.equal(p5.hasBulkDiscount, false);
+  assert.equal(p5.savings, 0);
+
+  const p6 = calculateTicketPricing(6);
+  assert.equal(p6.unitPrice, 20.0);
+  assert.equal(p6.total, 120.0);
+  assert.equal(p6.hasBulkDiscount, true);
+  assert.equal(p6.savings, 60.0);
+
+  const p10 = calculateTicketPricing(10);
+  assert.equal(p10.unitPrice, 20.0);
+  assert.equal(p10.total, 200.0);
+  assert.equal(p10.hasBulkDiscount, true);
+  assert.equal(p10.savings, 100.0);
+});
+
+test('calculateProgress calculates metaTotal, arrecadado, faltamVerba, faltamNumeros, percent, and 70% draw date threshold', () => {
+  // 100 sold out of 1000 at R$ 30 each (10%)
+  const prog = calculateProgress(100, 1000, 30);
+  assert.equal(prog.metaTotal, 30000);
+  assert.equal(prog.arrecadado, 3000);
+  assert.equal(prog.faltamVerba, 27000);
   assert.equal(prog.faltamNumeros, 900);
   assert.equal(prog.percent, 10.0);
+  assert.equal(prog.drawDateUnlocked, false);
+  assert.equal(prog.percentToDrawDate, 60.0);
+
+  // 700 sold out of 1000 (70% milestone reached)
+  const prog70 = calculateProgress(700, 1000, 30);
+  assert.equal(prog70.percent, 70.0);
+  assert.equal(prog70.drawDateUnlocked, true);
+  assert.equal(prog70.percentToDrawDate, 0);
 
   // 1000 sold out of 1000 (completed)
-  const progFull = calculateProgress(1000, 1000, 50);
-  assert.equal(progFull.metaTotal, 50000);
-  assert.equal(progFull.arrecadado, 50000);
+  const progFull = calculateProgress(1000, 1000, 30);
+  assert.equal(progFull.metaTotal, 30000);
+  assert.equal(progFull.arrecadado, 30000);
   assert.equal(progFull.faltamVerba, 0);
   assert.equal(progFull.faltamNumeros, 0);
   assert.equal(progFull.percent, 100);
+  assert.equal(progFull.drawDateUnlocked, true);
 });
 
 test('generateRaffleTickets generates unique random tickets from 1 to 1000 avoiding unavailable ones', () => {
@@ -133,10 +174,10 @@ test('generateWhatsAppTicketMessage includes all 4 user required points', () => 
   assert.ok(message.includes('005, 042, 1000'), 'Must contain the formatted ticket numbers');
   assert.ok(message.includes('SEUS NÚMEROS ESCOLHIDOS (3)'), 'Must mention count of chosen numbers');
 
-  // 2. Explaining that it will be drawn at the end of all numbers sold
+  // 2. Explaining that draw date is announced at 70% of sales
   assert.ok(
-    message.toLowerCase().includes('final da compra de todos os 1000 números'),
-    'Must explain that draw happens when all numbers are sold'
+    message.toLowerCase().includes('70% das vendas dos 1000 números'),
+    'Must explain that draw date is announced at 70% of sales'
   );
 
   // 3. Storing for verification on the day of the draw

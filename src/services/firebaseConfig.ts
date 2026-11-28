@@ -9,6 +9,8 @@ export interface Campaign {
   title: string;
   description?: string;
   price_per_ticket: number;
+  bulk_price_per_ticket?: number;
+  bulk_min_exclusive?: number;
   total_tickets: number;
   imageUrl: string;
   status: 'active' | 'paused' | 'finished';
@@ -52,13 +54,15 @@ export interface Ticket {
 const STORAGE_KEY_PREFIX = 'rifas_gpn_db_';
 const BROADCAST_EVENT = 'rifas_gpn_db_update';
 
-// Seed campaign: Show Completo do Grupo Part Negra (1000 numbers, R$ 59,90)
+// Seed campaign: Show Completo do Grupo Part Negra (1000 numbers, R$ 30,00 | >5 numbers: R$ 20,00)
 const DEFAULT_CAMPAIGNS: Campaign[] = [
   {
     id: 'camp_part_negra',
     title: 'Show Completo do Grupo Part Negra',
-    description: 'Que tal ter um show completo do Grupo Part Negra para seu evento, sua confraternização por apenas R$ 59,90 por número! Podendo escolher a data que preferir!',
-    price_per_ticket: 59.90,
+    description: 'Que tal ter um show completo do Grupo Part Negra para seu evento, sua confraternização por apenas R$ 30,00 por número (e acima de 5 números sai por R$ 20,00 cada)! Podendo escolher a data que preferir!',
+    price_per_ticket: 30.00,
+    bulk_price_per_ticket: 20.00,
+    bulk_min_exclusive: 5,
     total_tickets: 1000,
     imageUrl: 'https://i.postimg.cc/PqCc2GLm/fundo.png',
     status: 'active',
@@ -95,7 +99,11 @@ const initialCampaigns = getStoredData('campaigns', DEFAULT_CAMPAIGNS).map((c: a
   if (c.id === 'camp_part_negra') {
     return {
       ...c,
+      price_per_ticket: 30.00,
+      bulk_price_per_ticket: 20.00,
+      bulk_min_exclusive: 5,
       total_tickets: 1000,
+      description: DEFAULT_CAMPAIGNS[0].description,
       imageUrl: (c.imageUrl?.includes('unsplash') || !c.imageUrl)
         ? 'https://i.postimg.cc/PqCc2GLm/fundo.png'
         : c.imageUrl

@@ -24,14 +24,24 @@ const STORE_FILE = path.resolve(STORE_DIR, 'rifas_store.json');
 const DEFAULT_CAMPAIGN = {
   id: 'camp_part_negra',
   title: 'Show Completo do Grupo Part Negra',
-  description: 'Que tal ter um show completo do Grupo Part Negra para seu evento, sua confraternização por apenas R$ 59,90 por número! Podendo escolher a data que preferir!',
-  price_per_ticket: 59.90,
+  description: 'Que tal ter um show completo do Grupo Part Negra para seu evento, sua confraternização por apenas R$ 30,00 por número (e acima de 5 números sai por R$ 20,00 cada)! Podendo escolher a data que preferir!',
+  price_per_ticket: 30.00,
+  bulk_price_per_ticket: 20.00,
+  bulk_min_exclusive: 5,
   total_tickets: 1000,
   imageUrl: 'https://i.postimg.cc/PqCc2GLm/fundo.png',
   status: 'active',
   createdAt: new Date().toISOString(),
   featured: true
 };
+
+function computeAuthoritativeAmount(ticketCount: number, campaign: any): number {
+  const basePrice = Number(campaign?.price_per_ticket ?? 30.00);
+  const bulkPrice = Number(campaign?.bulk_price_per_ticket ?? 20.00);
+  const bulkMinExclusive = Number(campaign?.bulk_min_exclusive ?? 5);
+  const unitPrice = ticketCount > bulkMinExclusive ? bulkPrice : basePrice;
+  return Number((ticketCount * unitPrice).toFixed(2));
+}
 
 interface ServerStore {
   campaigns: any[];
@@ -48,12 +58,15 @@ function loadStore(): ServerStore {
     if (fs.existsSync(STORE_FILE)) {
       const raw = fs.readFileSync(STORE_FILE, 'utf-8');
       const parsed = JSON.parse(raw);
-      // Ensure campaign has 59.90 price and 1000 tickets
+      // Ensure campaign has R$ 30,00 (R$ 20,00 above 5 numbers) pricing and 1000 tickets
       if (Array.isArray(parsed.campaigns)) {
         const camp = parsed.campaigns.find((c: any) => c.id === 'camp_part_negra');
         if (camp) {
-          camp.price_per_ticket = 59.90;
+          camp.price_per_ticket = 30.00;
+          camp.bulk_price_per_ticket = 20.00;
+          camp.bulk_min_exclusive = 5;
           camp.total_tickets = 1000;
+          camp.description = DEFAULT_CAMPAIGN.description;
         } else {
           parsed.campaigns = [DEFAULT_CAMPAIGN];
         }
@@ -213,9 +226,16 @@ app.post('/api/orders', (req, res) => {
     }
 
     const orderId = orderData.id || ('ORD-' + Date.now().toString(36) + '-' + Math.random().toString(36).substring(2, 6));
+    const activeCampaign = store.campaigns.find((c: any) => c.id === (orderData.campaign_id || 'camp_part_negra')) || store.campaigns[0] || DEFAULT_CAMPAIGN;
+    const ticketCount = Array.isArray(orderData.selected_numbers) ? orderData.selected_numbers.length : 0;
+    const authoritativeTotal = ticketCount > 0
+      ? computeAuthoritativeAmount(ticketCount, activeCampaign)
+      : Number(Number(orderData.total_amount || 0).toFixed(2));
+
     const newOrder = {
       ...orderData,
       id: orderId,
+      total_amount: authoritativeTotal,
       status: orderData.status || 'pending',
       createdAt: orderData.createdAt || new Date().toISOString()
     };
@@ -364,9 +384,13 @@ app.post('/api/pix-rifa', async (req, res) => {
     const lastName = names.slice(1).join(' ') || 'Participante';
 
     const expirationDate = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    const activeCampaign = store.campaigns[0] || DEFAULT_CAMPAIGN;
+    const computedAmount = Array.isArray(numeros_selecionados) && numeros_selecionados.length > 0
+      ? computeAuthoritativeAmount(numeros_selecionados.length, activeCampaign)
+      : Number(Number(valor_total).toFixed(2));
 
     const paymentBody = {
-      transaction_amount: Number(Number(valor_total).toFixed(2)),
+      transaction_amount: computedAmount,
       description: `${descricao_rifa || 'Rifa GPN'} - Bilhetes: [${cotasStr}]`.slice(0, 100),
       payment_method_id: 'pix',
       date_of_expiration: expirationDate,

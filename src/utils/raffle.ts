@@ -65,9 +65,58 @@ export function formatTicketNumber(num: number, digits: number = 3): string {
   return String(num).padStart(digits, '0');
 }
 
+export const BASE_TICKET_PRICE = 30.0;
+export const BULK_TICKET_PRICE = 20.0;
+export const BULK_DISCOUNT_MIN_EXCLUSIVE = 5; // Acima de 5 números (6 ou mais)
+export const DRAW_ANNOUNCEMENT_THRESHOLD_PERCENT = 70;
+
 export function calculateTotal(count: number, pricePerTicket: number): number {
   if (count <= 0 || pricePerTicket <= 0) return 0;
   return Math.round(count * pricePerTicket * 100) / 100;
+}
+
+export function getUnitTicketPrice(
+  count: number,
+  basePrice: number = BASE_TICKET_PRICE,
+  bulkPrice: number = BULK_TICKET_PRICE,
+  minExclusiveForBulk: number = BULK_DISCOUNT_MIN_EXCLUSIVE
+): number {
+  if (count > minExclusiveForBulk) {
+    return bulkPrice;
+  }
+  return basePrice;
+}
+
+export interface TicketPricingInfo {
+  count: number;
+  unitPrice: number;
+  total: number;
+  regularTotal: number;
+  savings: number;
+  hasBulkDiscount: boolean;
+}
+
+export function calculateTicketPricing(
+  count: number,
+  basePrice: number = BASE_TICKET_PRICE,
+  bulkPrice: number = BULK_TICKET_PRICE,
+  minExclusiveForBulk: number = BULK_DISCOUNT_MIN_EXCLUSIVE
+): TicketPricingInfo {
+  const safeCount = Math.max(0, count);
+  const hasBulkDiscount = safeCount > minExclusiveForBulk;
+  const unitPrice = hasBulkDiscount ? bulkPrice : basePrice;
+  const total = calculateTotal(safeCount, unitPrice);
+  const regularTotal = calculateTotal(safeCount, basePrice);
+  const savings = hasBulkDiscount ? Math.round((regularTotal - total) * 100) / 100 : 0;
+
+  return {
+    count: safeCount,
+    unitPrice,
+    total,
+    regularTotal,
+    savings,
+    hasBulkDiscount
+  };
 }
 
 export interface RaffleProgressInfo {
@@ -76,9 +125,11 @@ export interface RaffleProgressInfo {
   faltamVerba: number;
   faltamNumeros: number;
   percent: number;
+  drawDateUnlocked: boolean;
+  percentToDrawDate: number;
 }
 
-export function calculateProgress(soldCount: number, totalTickets: number = 1000, pricePerTicket: number = 50): RaffleProgressInfo {
+export function calculateProgress(soldCount: number, totalTickets: number = 1000, pricePerTicket: number = BASE_TICKET_PRICE): RaffleProgressInfo {
   const safeTotal = Math.max(1, totalTickets);
   const safeSold = Math.max(0, Math.min(soldCount, safeTotal));
   const metaTotal = safeTotal * pricePerTicket;
@@ -86,13 +137,17 @@ export function calculateProgress(soldCount: number, totalTickets: number = 1000
   const faltamVerba = Math.max(0, metaTotal - arrecadado);
   const faltamNumeros = Math.max(0, safeTotal - safeSold);
   const percent = Math.min(100, Math.round((safeSold / safeTotal) * 1000) / 10);
+  const drawDateUnlocked = percent >= DRAW_ANNOUNCEMENT_THRESHOLD_PERCENT;
+  const percentToDrawDate = Math.max(0, Math.round((DRAW_ANNOUNCEMENT_THRESHOLD_PERCENT - percent) * 10) / 10);
 
   return {
     metaTotal,
     arrecadado,
     faltamVerba,
     faltamNumeros,
-    percent
+    percent,
+    drawDateUnlocked,
+    percentToDrawDate
   };
 }
 
@@ -247,7 +302,7 @@ ${orderId ? `\n📋 *Pedido:* #${orderId.slice(-6).toUpperCase()}` : ''}${totalA
 
 ⚠️ *INFORMAÇÕES IMPORTANTES DO SORTEIO:*
 1️⃣ *Quando será o sorteio:*
-O sorteio oficial será realizado no final da compra de todos os ${totalTickets} números da rifa!
+Quando atingir 70% das vendas dos ${totalTickets} números da rifa, será divulgada a data oficial do sorteio pela Loteria Federal!
 
 2️⃣ *Guarde para conferência:*
 Guarde esta mensagem com os seus números para conferência oficial no dia do sorteio.

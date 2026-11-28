@@ -385,7 +385,7 @@ export default function MyTicketsScreen() {
                   <span>Informações Oficiais do Sorteio</span>
                 </div>
                 <div className="space-y-1.5 text-[11px] text-neutral-400 leading-relaxed font-sans">
-                  <p>• <strong>Data do Sorteio:</strong> O sorteio oficial será realizado após a compra e encerramento de todos os 1000 números.</p>
+                  <p>• <strong>Data do Sorteio:</strong> Quando atingir 70% das vendas dos 1000 números, será divulgada a data oficial do sorteio pela Loteria Federal.</p>
                   <p>• <strong>Guarde seus Números:</strong> Guarde seus números para conferência oficial no dia da apuração.</p>
                   <p>• <strong>Transmissão Ao Vivo:</strong> Você será avisado no WhatsApp sobre o dia e horário do sorteio ao vivo!</p>
                 </div>

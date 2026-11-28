@@ -289,7 +289,7 @@ export default function PixPayment() {
 
           {/* Live draw rule note */}
           <p className="text-[10px] text-neutral-500 leading-relaxed font-sans pt-2 border-t border-neutral-800">
-            O sorteio oficial será realizado após a venda de todos os 1000 números. Você receberá o aviso do sorteio ao vivo pelo WhatsApp cadastrado.
+            Quando atingir 70% das vendas dos 1000 números, será divulgada a data oficial do sorteio pela Loteria Federal. Você receberá o aviso do sorteio ao vivo pelo WhatsApp cadastrado.
           </p>
         </div>
       </div>

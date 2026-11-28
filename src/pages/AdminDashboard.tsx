@@ -23,7 +23,7 @@ export default function AdminDashboard() {
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [title, setTitle] = useState<string>('');
   const [description, setDescription] = useState<string>('');
-  const [price, setPrice] = useState<string>('0.50');
+  const [price, setPrice] = useState<string>('30.00');
   const [totalTickets, setTotalTickets] = useState<string>('1000');
   const [imageUrl, setImageUrl] = useState<string>('');
   const [activeTab, setActiveTab] = useState<'campaigns' | 'orders'>('campaigns');
@@ -106,7 +106,7 @@ export default function AdminDashboard() {
     setIsModalOpen(false);
     setTitle('');
     setDescription('');
-    setPrice('0.50');
+    setPrice('30.00');
     setTotalTickets('1000');
     setImageUrl('');
   };
@@ -477,7 +477,10 @@ export default function AdminDashboard() {
                       </div>
                       <p className="text-neutral-400 text-[11px] mt-0.5 line-clamp-1">{camp.description}</p>
                       <p className="text-neutral-500 font-mono text-[11px] mt-1">
-                        Cota: <strong className="text-emerald-400">R$ {formatCurrency(camp.price_per_ticket)}</strong> | Total Cotas: {camp.total_tickets.toLocaleString('pt-BR')}
+                        Cota: <strong className="text-emerald-400">R$ {formatCurrency(camp.price_per_ticket)}</strong>
+                        {camp.bulk_price_per_ticket ? (
+                          <> (6+: <strong className="text-emerald-300">R$ {formatCurrency(camp.bulk_price_per_ticket)}</strong>)</>
+                        ) : null} | Total Cotas: {camp.total_tickets.toLocaleString('pt-BR')}
                       </p>
                     </div>
                   </div>
