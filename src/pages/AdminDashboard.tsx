@@ -93,16 +93,63 @@ export default function AdminDashboard() {
 
   const isAuthenticated = Boolean(adminToken);
 
+  const fetchAdminJson = useCallback(async (url: string, init: RequestInit = {}, retryOnTransient = true) => {
+    const mergedHeaders: Record<string, string> = {
+      Accept: 'application/json',
+      ...(init.headers as Record<string, string> | undefined)
+    };
+
+    let lastRes: Response | null = null;
+    let lastIsJson = false;
+    let lastData: any = {};
+
+    const maxAttempts = retryOnTransient ? 2 : 1;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        lastRes = await fetch(url, {
+          ...init,
+          credentials: 'include',
+          headers: mergedHeaders
+        });
+        const contentType = lastRes.headers.get('content-type') || '';
+        lastIsJson = contentType.includes('application/json');
+        lastData = lastIsJson ? await lastRes.json().catch(() => ({})) : {};
+
+        const isTransient = !lastIsJson || lastRes.status === 502 || lastRes.status === 503 || lastRes.status === 504;
+        if (lastRes.ok && lastIsJson) {
+          return { res: lastRes, data: lastData, isJson: true };
+        }
+        if (attempt === 0 && retryOnTransient && isTransient) {
+          await fetch('/api/admin/auth-status', { credentials: 'include' }).catch(() => {});
+          await new Promise((resolve) => setTimeout(resolve, 750));
+          continue;
+        }
+        return { res: lastRes, data: lastData, isJson: lastIsJson };
+      } catch (err) {
+        if (attempt === 0 && retryOnTransient) {
+          await new Promise((resolve) => setTimeout(resolve, 750));
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    return { res: lastRes, data: lastData, isJson: lastIsJson };
+  }, []);
+
   // Check server admin auth configuration status on mount
   useEffect(() => {
     let active = true;
-    fetch('/api/admin/auth-status')
-      .then((res) => res.json())
-      .then((data) => {
+    fetchAdminJson('/api/admin/auth-status')
+      .then(({ res, data, isJson }) => {
         if (!active) return;
-        if (data?.mode === 'claim_required') setAuthMode('claim_required');
-        else if (data?.mode === 'env') setAuthMode('env');
-        else setAuthMode('claimed');
+        if (res?.ok && isJson) {
+          if (data?.mode === 'claim_required') setAuthMode('claim_required');
+          else if (data?.mode === 'env') setAuthMode('env');
+          else setAuthMode('claimed');
+        } else {
+          setAuthMode('claimed');
+        }
       })
       .catch(() => {
         if (active) setAuthMode('claimed');
@@ -111,18 +158,17 @@ export default function AdminDashboard() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [fetchAdminJson]);
 
   const loadMpAdminConfig = useCallback(async (token: string) => {
     setLoadingMpConfig(true);
     try {
-      const res = await fetch('/api/mp/admin-config', {
+      const { res, data, isJson } = await fetchAdminJson('/api/mp/admin-config', {
         headers: {
           Authorization: `Bearer ${token}`
         }
       });
-      if (res.ok) {
-        const data = await res.json();
+      if (res?.ok && isJson) {
         setMpAdminConfig(data);
       }
     } catch (err) {
@@ -130,7 +176,7 @@ export default function AdminDashboard() {
     } finally {
       setLoadingMpConfig(false);
     }
-  }, []);
+  }, [fetchAdminJson]);
 
   const handleClaimAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -151,14 +197,18 @@ export default function AdminDashboard() {
 
     setIsSubmittingLogin(true);
     try {
-      const res = await fetch('/api/admin/claim', {
+      const { res, data, isJson } = await fetchAdminJson('/api/admin/claim', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: cleanUser, password: cleanPass })
       });
-      const data = await res.json();
-      if (!res.ok || !data?.token) {
-        setLoginError(data?.message || 'Não foi possível configurar o acesso de administrador.');
+      if (!res || !res.ok || !isJson || !data?.token) {
+        setLoginError(
+          data?.message ||
+            (!isJson
+              ? 'A sessão do servidor precisa ser recarregada. Atualize a página e tente novamente.'
+              : 'Não foi possível configurar o acesso de administrador.')
+        );
         return;
       }
 
@@ -169,7 +219,7 @@ export default function AdminDashboard() {
       setConfirmPass('');
       toast.success('Senha do administrador definida com segurança!', 'Acesso Configurado');
     } catch {
-      setLoginError('Erro de conexão com o servidor.');
+      setLoginError('Erro de conexão com o servidor. Atualize a página e tente novamente.');
     } finally {
       setIsSubmittingLogin(false);
     }
@@ -181,7 +231,7 @@ export default function AdminDashboard() {
     setIsSubmittingLogin(true);
 
     try {
-      const res = await fetch('/api/admin/login', {
+      const { res, data, isJson } = await fetchAdminJson('/api/admin/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -190,10 +240,14 @@ export default function AdminDashboard() {
         })
       });
 
-      const data = await res.json();
+      if (!res || !isJson) {
+        setLoginError('A sessão do navegador expirou ou o servidor está reiniciando. Atualize a página e tente novamente.');
+        return;
+      }
+
       if (!res.ok || !data?.token) {
         setLoginError(data?.message || 'Login ou senha incorretos.');
-        toast.error('Usuário ou senha incorretos.', 'Acesso Negado');
+        toast.error(data?.message || 'Usuário ou senha incorretos.', 'Acesso Negado');
         return;
       }
 
@@ -203,7 +257,7 @@ export default function AdminDashboard() {
       setLoginError('');
       toast.success(`Acesso liberado! Bem-vindo, ${data.username || 'Admin'}.`, 'Login Autorizado');
     } catch {
-      setLoginError('Erro de conexão ao autenticar no servidor.');
+      setLoginError('Erro de conexão ao autenticar no servidor. Verifique sua conexão ou atualize a página.');
     } finally {
       setIsSubmittingLogin(false);
     }
@@ -221,7 +275,8 @@ export default function AdminDashboard() {
     if (token) {
       fetch('/api/admin/logout', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` }
+        credentials: 'include',
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }
       }).catch(() => {
         // silent
       });
@@ -313,7 +368,7 @@ export default function AdminDashboard() {
         return;
       }
 
-      const checkRes = await fetch('/api/check-pending-orders', {
+      const { res: checkRes, data, isJson } = await fetchAdminJson('/api/check-pending-orders', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -324,8 +379,7 @@ export default function AdminDashboard() {
         })
       });
 
-      if (checkRes.ok) {
-        const data = await checkRes.json();
+      if (checkRes?.ok && isJson) {
         if (data.approved && data.approved.length > 0) {
           for (const app of data.approved) {
             await markOrderAsPaid(app.orderId, app.paymentId, app, adminToken || undefined);
@@ -348,14 +402,13 @@ export default function AdminDashboard() {
     setTestingMpConnection(true);
     setMpTestResult(null);
     try {
-      const res = await fetch('/api/mp/test-connection', {
+      const { res, data, isJson } = await fetchAdminJson('/api/mp/test-connection', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${adminToken}`
         }
       });
-      const data = await res.json();
-      if (res.ok && data.status === 'success') {
+      if (res?.ok && isJson && data.status === 'success') {
         const label = data.account?.nickname || data.account?.email || `ID ${data.account?.id}`;
         setMpTestResult({
           ok: true,

@@ -190,7 +190,7 @@ function initRealtimeSync() {
   // 2. Server-Sent Events (SSE) Live Connection
   try {
     if (window.EventSource) {
-      sseConnection = new EventSource('/api/events');
+      sseConnection = new EventSource('/api/events', { withCredentials: true });
 
       sseConnection.onmessage = (event) => {
         try {

@@ -48,7 +48,11 @@ export default function MyTicketsScreen() {
         try {
           const checkRes = await fetch('/api/check-pending-orders', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json'
+            },
             body: JSON.stringify({
               orders: pendingToCheck.map(o => ({
                 orderId: o.id,
@@ -102,7 +106,10 @@ export default function MyTicketsScreen() {
 
     setVerifyingOrderId(order.id);
     try {
-      const res = await fetch(`/api/pix-status/${paymentId}`);
+      const res = await fetch(`/api/pix-status/${paymentId}`, {
+        credentials: 'include',
+        headers: { Accept: 'application/json' }
+      });
       if (res.ok) {
         const data = await res.json();
         if (data.is_approved || data.payment_status === 'approved') {
