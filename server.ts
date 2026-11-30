@@ -78,6 +78,8 @@ function createMercadoPagoPaymentClient(): { payment: Payment; user: User; confi
 // =========================================================================
 const STORE_DIR = path.resolve(__dirname, 'data');
 const STORE_FILE = path.resolve(STORE_DIR, 'rifas_store.json');
+const FALLBACK_STORE_FILE = '/tmp/rifashowgpn_store.json';
+let activeStoreFile = STORE_FILE;
 
 const DEFAULT_CAMPAIGN = {
   id: 'camp_part_negra',
@@ -109,35 +111,36 @@ interface ServerStore {
 }
 
 function loadStore(): ServerStore {
-  try {
-    if (!fs.existsSync(STORE_DIR)) {
-      fs.mkdirSync(STORE_DIR, { recursive: true });
-    }
-    if (fs.existsSync(STORE_FILE)) {
-      const raw = fs.readFileSync(STORE_FILE, 'utf-8');
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed.campaigns)) {
-        const camp = parsed.campaigns.find((c: any) => c.id === 'camp_part_negra');
-        if (camp) {
-          camp.price_per_ticket = 30.00;
-          camp.bulk_price_per_ticket = 20.00;
-          camp.bulk_min_exclusive = 5;
-          camp.total_tickets = 1000;
-          camp.description = DEFAULT_CAMPAIGN.description;
-        } else {
-          parsed.campaigns = [DEFAULT_CAMPAIGN];
+  const candidates = [STORE_FILE, FALLBACK_STORE_FILE];
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) {
+        const raw = fs.readFileSync(candidate, 'utf-8');
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed.campaigns)) {
+          const camp = parsed.campaigns.find((c: any) => c.id === 'camp_part_negra');
+          if (camp) {
+            camp.price_per_ticket = 30.00;
+            camp.bulk_price_per_ticket = 20.00;
+            camp.bulk_min_exclusive = 5;
+            camp.total_tickets = 1000;
+            camp.description = DEFAULT_CAMPAIGN.description;
+          } else {
+            parsed.campaigns = [DEFAULT_CAMPAIGN];
+          }
         }
+        activeStoreFile = candidate;
+        return {
+          campaigns: parsed.campaigns || [DEFAULT_CAMPAIGN],
+          orders: parsed.orders || [],
+          tickets: parsed.tickets || [],
+          adminAuth: parsed.adminAuth || null,
+          lastUpdated: parsed.lastUpdated || Date.now()
+        };
       }
-      return {
-        campaigns: parsed.campaigns || [DEFAULT_CAMPAIGN],
-        orders: parsed.orders || [],
-        tickets: parsed.tickets || [],
-        adminAuth: parsed.adminAuth || null,
-        lastUpdated: parsed.lastUpdated || Date.now()
-      };
+    } catch (err) {
+      console.error(`[Store] Erro ao carregar arquivo ${candidate}:`, err);
     }
-  } catch (err) {
-    console.error('[Store] Erro ao carregar arquivo local:', err);
   }
 
   const initialStore: ServerStore = {
@@ -152,13 +155,24 @@ function loadStore(): ServerStore {
 }
 
 function saveStore(storeData: ServerStore) {
+  storeData.lastUpdated = Date.now();
+  const serialized = JSON.stringify(storeData, null, 2);
   try {
-    if (!fs.existsSync(STORE_DIR)) {
-      fs.mkdirSync(STORE_DIR, { recursive: true });
+    const dir = path.dirname(activeStoreFile);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
     }
-    storeData.lastUpdated = Date.now();
-    fs.writeFileSync(STORE_FILE, JSON.stringify(storeData, null, 2), 'utf-8');
+    fs.writeFileSync(activeStoreFile, serialized, 'utf-8');
   } catch (err) {
+    if (activeStoreFile !== FALLBACK_STORE_FILE) {
+      try {
+        activeStoreFile = FALLBACK_STORE_FILE;
+        fs.writeFileSync(FALLBACK_STORE_FILE, serialized, 'utf-8');
+        return;
+      } catch (fallbackErr) {
+        console.error('[Store] Erro ao salvar fallback /tmp:', fallbackErr);
+      }
+    }
     console.error('[Store] Erro ao salvar arquivo local:', err);
   }
 }
@@ -210,11 +224,11 @@ function requireAdminAuth(req: express.Request, res: express.Response, next: exp
 
 app.get('/api/admin/auth-status', (_req, res) => {
   const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
-  const configured = Boolean(envPasscode || store.adminAuth);
+  const configured = Boolean(store.adminAuth || envPasscode);
   return res.status(200).json({
     status: 'success',
     configured,
-    mode: envPasscode ? 'env' : store.adminAuth ? 'claimed' : 'claim_required'
+    mode: store.adminAuth ? 'claimed' : envPasscode ? 'env' : 'claim_required'
   });
 });
 
@@ -254,40 +268,45 @@ app.post('/api/admin/claim', (req, res) => {
 });
 
 app.post('/api/admin/login', (req, res) => {
-  const username = String(req.body?.username || 'Admin').trim();
+  const username = String(req.body?.username || '').trim();
   const password = String(req.body?.password || '').trim();
+  const envUsername = (process.env.ADMIN_USERNAME || '').trim();
   const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
 
-  if (!password) {
-    return res.status(400).json({ status: 'error', message: 'Informe a senha de acesso.' });
+  if (!username || !password) {
+    return res.status(400).json({ status: 'error', message: 'Informe usuário e senha de acesso.' });
   }
 
-  // Env passcode always takes precedence over claimed fallback hash
-  if (envPasscode) {
-    if (!constantTimeStringEqual(password, envPasscode)) {
-      return res.status(401).json({ status: 'error', message: 'Credenciais inválidas.' });
-    }
-    const token = issueAdminToken(username || 'Admin');
-    return res.status(200).json({ status: 'success', token, username: username || 'Admin' });
-  }
-
-  if (!store.adminAuth) {
+  if (!store.adminAuth && !envPasscode) {
     return res.status(409).json({
       status: 'error',
       message: 'Administrador ainda não configurado. Defina a senha inicial primeiro.'
     });
   }
 
-  const candidate = hashPasscode(password, store.adminAuth.salt);
-  const hashMatches = constantTimeStringEqual(candidate.hash, store.adminAuth.hash);
-  const userMatches = !username || store.adminAuth.username.toLowerCase() === username.toLowerCase();
+  if (store.adminAuth) {
+    const candidate = hashPasscode(password, store.adminAuth.salt);
+    const hashMatches = constantTimeStringEqual(candidate.hash, store.adminAuth.hash);
+    const userMatches = store.adminAuth.username.toLowerCase() === username.toLowerCase();
 
-  if (!hashMatches || !userMatches) {
+    if (hashMatches && userMatches) {
+      const token = issueAdminToken(store.adminAuth.username);
+      return res.status(200).json({ status: 'success', token, username: store.adminAuth.username });
+    }
     return res.status(401).json({ status: 'error', message: 'Login ou senha incorretos.' });
   }
 
-  const token = issueAdminToken(store.adminAuth.username);
-  return res.status(200).json({ status: 'success', token, username: store.adminAuth.username });
+  if (envPasscode) {
+    const envUserMatches = !envUsername || envUsername.toLowerCase() === username.toLowerCase();
+    const envPassMatches = constantTimeStringEqual(password, envPasscode);
+    if (envUserMatches && envPassMatches) {
+      const resolvedUser = envUsername || username;
+      const token = issueAdminToken(resolvedUser);
+      return res.status(200).json({ status: 'success', token, username: resolvedUser });
+    }
+  }
+
+  return res.status(401).json({ status: 'error', message: 'Login ou senha incorretos.' });
 });
 
 app.post('/api/admin/logout', (req, res) => {
@@ -1109,19 +1128,45 @@ app.post('/api/check-pending-orders', async (req, res) => {
   }
 });
 
-// Integração do Vite SPA
-async function startServer() {
-  if (process.env.NODE_ENV !== 'production') {
-    const { createServer } = await import('vite');
-    const vite = await createServer({
-      server: { middlewareMode: true },
-      appType: 'spa'
+// Garante resposta JSON para rotas /api inexistentes ou erros de parse JSON
+app.use('/api', (_req, res) => {
+  return res.status(404).json({ status: 'error', message: 'Endpoint da API não encontrado.' });
+});
+
+app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (req.path.startsWith('/api')) {
+    const statusCode = Number(err?.status || err?.statusCode) || 500;
+    return res.status(statusCode).json({
+      status: 'error',
+      message: err?.message || 'Erro interno ao processar requisição.'
     });
-    app.use(vite.middlewares);
-  } else {
-    app.use(express.static(path.resolve(__dirname, 'dist')));
+  }
+  return next(err);
+});
+
+// Integração do Vite SPA (dev) com fallback automático para dist/ (produção)
+async function startServer() {
+  const distPath = path.resolve(__dirname, 'dist');
+  let mountedVite = false;
+
+  if (process.env.NODE_ENV !== 'production') {
+    try {
+      const { createServer } = await import('vite');
+      const vite = await createServer({
+        server: { middlewareMode: true },
+        appType: 'spa'
+      });
+      app.use(vite.middlewares);
+      mountedVite = true;
+    } catch (viteErr) {
+      console.warn('[Server] Vite indisponível; servindo build estático dist/.', viteErr);
+    }
+  }
+
+  if (!mountedVite) {
+    app.use(express.static(distPath));
     app.get('*', (_req, res) => {
-      res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
+      res.sendFile(path.resolve(distPath, 'index.html'));
     });
   }
 

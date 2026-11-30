@@ -157,7 +157,10 @@ export function generateIdempotencyKey(): string {
  * Fetches non-secret Mercado Pago Checkout Bricks config from the backend.
  */
 export async function fetchMpPublicConfig(): Promise<MpPublicConfig> {
-  const res = await fetch('/api/mp/config');
+  const res = await fetch('/api/mp/config', {
+    credentials: 'include',
+    headers: { Accept: 'application/json' }
+  });
   if (!res.ok) {
     throw new Error('Não foi possível obter as configurações do Mercado Pago.');
   }
@@ -185,8 +188,10 @@ export async function processBrickPayment(
 
   const res = await fetch('/api/mp/process-payment', {
     method: 'POST',
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
+      Accept: 'application/json',
       'X-Idempotency-Key': idempotencyKey
     },
     body: JSON.stringify({
@@ -213,7 +218,10 @@ export async function processBrickPayment(
  * Polls GET /api/mp/payment-status/:paymentId for real-time confirmation (especially Pix).
  */
 export async function fetchMpPaymentStatus(paymentId: string): Promise<MpPaymentStatusResponse> {
-  const res = await fetch(`/api/mp/payment-status/${encodeURIComponent(paymentId)}`);
+  const res = await fetch(`/api/mp/payment-status/${encodeURIComponent(paymentId)}`, {
+    credentials: 'include',
+    headers: { Accept: 'application/json' }
+  });
   const data: MpPaymentStatusResponse = await res.json().catch(() => ({
     status: 'error',
     message: 'Erro ao consultar status do pagamento.'

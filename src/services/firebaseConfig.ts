@@ -167,8 +167,12 @@ function applyRemoteState(serverState: any) {
 
 export async function fetchServerState() {
   try {
-    const res = await fetch('/api/state');
-    if (res.ok) {
+    const res = await fetch('/api/state', {
+      credentials: 'include',
+      headers: { Accept: 'application/json' }
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (res.ok && contentType.includes('application/json')) {
       const data = await res.json();
       applyRemoteState(data);
     }
@@ -446,20 +450,66 @@ export async function addDoc(colRef: CollectionReference, data: any): Promise<Do
 
   // Send to Central Server (Authoritative store + Broadcasts to all devices via SSE)
   if (colRef.name === 'orders') {
-    const res = await fetch('/api/orders', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(newItem)
-    });
-    const resData = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      // Roll back optimistic local state on server conflict/validation error
+    const rollbackLocalOrder = () => {
       collections.orders = (collections.orders || []).filter((o) => o.id !== id);
       collections.tickets = (collections.tickets || []).filter((t) => t.order_id !== id);
       notifySubscribers('orders');
       notifySubscribers('tickets');
-      throw new Error(resData?.message || 'Não foi possível registrar o pedido no servidor.');
+    };
+
+    const submitOrderRequest = async () =>
+      fetch('/api/orders', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json'
+        },
+        body: JSON.stringify(newItem)
+      });
+
+    let res: Response | null = null;
+    let resData: any = {};
+    let isJsonResponse = false;
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        res = await submitOrderRequest();
+        const contentType = res.headers.get('content-type') || '';
+        isJsonResponse = contentType.includes('application/json');
+        resData = isJsonResponse ? await res.json().catch(() => ({})) : {};
+
+        const isTransient = !isJsonResponse || res.status === 502 || res.status === 503 || res.status === 504;
+        if (res.ok && isJsonResponse) {
+          break;
+        }
+        if (attempt === 0 && isTransient) {
+          await fetch('/api/state', { credentials: 'include' }).catch(() => {});
+          await new Promise((resolve) => setTimeout(resolve, 750));
+          continue;
+        }
+        break;
+      } catch {
+        if (attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 750));
+          continue;
+        }
+        rollbackLocalOrder();
+        throw new Error('Falha de conexão com o servidor. Verifique sua internet e tente novamente.');
+      }
     }
+
+    if (!res || !res.ok || !isJsonResponse) {
+      rollbackLocalOrder();
+      if (resData?.message) {
+        throw new Error(resData.message);
+      }
+      if (res && !isJsonResponse) {
+        throw new Error('A sessão do navegador expirou ou o servidor está reiniciando. Atualize a página e tente novamente.');
+      }
+      throw new Error(`Não foi possível registrar o pedido no servidor (HTTP ${res?.status || 'sem resposta'}). Tente novamente.`);
+    }
+
     if (resData?.order) {
       const idx = collections.orders.findIndex((o) => o.id === id);
       if (idx >= 0) {
@@ -557,8 +607,10 @@ export async function markOrderAsPaid(
   if (adminToken) {
     const res = await fetch('/api/mark-paid', {
       method: 'POST',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
+        Accept: 'application/json',
         Authorization: `Bearer ${adminToken}`
       },
       body: JSON.stringify({ orderId, paymentId, paymentDetails })
@@ -581,11 +633,15 @@ export async function simulatePixPaymentConfirmation(orderId: string, adminToken
 }
 
 export async function resetAllPurchases(adminToken?: string) {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { Accept: 'application/json' };
   if (adminToken) {
     headers.Authorization = `Bearer ${adminToken}`;
   }
-  const res = await fetch('/api/reset-purchases', { method: 'POST', headers });
+  const res = await fetch('/api/reset-purchases', {
+    method: 'POST',
+    credentials: 'include',
+    headers
+  });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err?.message || 'Autenticação administrativa necessária para zerar compras.');
