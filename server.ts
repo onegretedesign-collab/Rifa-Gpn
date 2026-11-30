@@ -17,11 +17,15 @@ import {
 
 dotenv.config();
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const currentFilename =
+  typeof import.meta !== 'undefined' && import.meta.url
+    ? fileURLToPath(import.meta.url)
+    : path.resolve(process.cwd(), 'server.ts');
+const currentDirname = path.dirname(currentFilename);
 
-const app = express();
+export const app = express();
 const PORT = Number(process.env.PORT) || 3000;
+const IS_SERVERLESS = Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME);
 
 app.use(express.json({ limit: '1mb' }));
 
@@ -76,7 +80,7 @@ function createMercadoPagoPaymentClient(): { payment: Payment; user: User; confi
 // =========================================================================
 // 1. BANCO DE DADOS CENTRALIZADO DO SERVIDOR (Cross-Device Real-Time Store)
 // =========================================================================
-const STORE_DIR = path.resolve(__dirname, 'data');
+const STORE_DIR = path.resolve(currentDirname, 'data');
 const STORE_FILE = path.resolve(STORE_DIR, 'rifas_store.json');
 const FALLBACK_STORE_FILE = '/tmp/rifashowgpn_store.json';
 let activeStoreFile = STORE_FILE;
@@ -111,7 +115,11 @@ interface ServerStore {
 }
 
 function loadStore(): ServerStore {
-  const candidates = [STORE_FILE, FALLBACK_STORE_FILE];
+  const bundledCwdFile = path.resolve(process.cwd(), 'data', 'rifas_store.json');
+  const candidates = IS_SERVERLESS
+    ? [FALLBACK_STORE_FILE, STORE_FILE, bundledCwdFile]
+    : [STORE_FILE, bundledCwdFile, FALLBACK_STORE_FILE];
+
   for (const candidate of candidates) {
     try {
       if (fs.existsSync(candidate)) {
@@ -129,7 +137,7 @@ function loadStore(): ServerStore {
             parsed.campaigns = [DEFAULT_CAMPAIGN];
           }
         }
-        activeStoreFile = candidate;
+        activeStoreFile = IS_SERVERLESS ? FALLBACK_STORE_FILE : candidate;
         return {
           campaigns: parsed.campaigns || [DEFAULT_CAMPAIGN],
           orders: parsed.orders || [],
@@ -150,6 +158,7 @@ function loadStore(): ServerStore {
     adminAuth: null,
     lastUpdated: Date.now()
   };
+  activeStoreFile = IS_SERVERLESS ? FALLBACK_STORE_FILE : STORE_FILE;
   saveStore(initialStore);
   return initialStore;
 }
@@ -180,10 +189,30 @@ function saveStore(storeData: ServerStore) {
 const store: ServerStore = loadStore();
 
 // =========================================================================
-// 1B. AUTENTICAÇÃO SEGURA DO PAINEL ADMIN (Servidor + Bearer em Memória)
+// 1B. AUTENTICAÇÃO SEGURA DO PAINEL ADMIN (Bearer Assinado HMAC-SHA256)
 // =========================================================================
-const adminSessions = new Map<string, { username: string; expiresAt: number }>();
+const revokedAdminTokens = new Set<string>();
 const ADMIN_SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
+const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+
+function getSessionSigningSecret(): string {
+  const envSecret = (
+    process.env.ADMIN_SESSION_SECRET ||
+    process.env.ADMIN_PASSCODE ||
+    process.env.MP_ACCESS_TOKEN ||
+    ''
+  ).trim();
+  if (envSecret) {
+    return crypto.createHash('sha256').update(`rifashowgpn-session:${envSecret}`).digest('hex');
+  }
+  if (store.adminAuth?.hash && store.adminAuth?.salt) {
+    return crypto
+      .createHash('sha256')
+      .update(`rifashowgpn-session:${store.adminAuth.hash}:${store.adminAuth.salt}`)
+      .digest('hex');
+  }
+  return EPHEMERAL_SESSION_SECRET;
+}
 
 function hashPasscode(passcode: string, salt?: string): { salt: string; hash: string } {
   const usedSalt = salt || crypto.randomBytes(16).toString('hex');
@@ -199,12 +228,48 @@ function constantTimeStringEqual(a: string, b: string): boolean {
 }
 
 function issueAdminToken(username: string): string {
-  const token = crypto.randomBytes(32).toString('hex');
-  adminSessions.set(token, {
-    username,
-    expiresAt: Date.now() + ADMIN_SESSION_TTL_MS
-  });
-  return token;
+  const payload = {
+    u: username,
+    exp: Date.now() + ADMIN_SESSION_TTL_MS,
+    jti: crypto.randomBytes(12).toString('hex')
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
+  const signature = crypto
+    .createHmac('sha256', getSessionSigningSecret())
+    .update(encoded)
+    .digest('hex');
+  return `${encoded}.${signature}`;
+}
+
+function verifyAdminToken(token: string): { username: string; expiresAt: number } | null {
+  if (!token || revokedAdminTokens.has(token)) return null;
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0 || dotIdx === token.length - 1) return null;
+
+  const encoded = token.slice(0, dotIdx);
+  const providedSig = token.slice(dotIdx + 1);
+  if (!/^[a-f0-9]{64}$/i.test(providedSig)) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSigningSecret())
+    .update(encoded)
+    .digest('hex');
+  if (!constantTimeStringEqual(providedSig.toLowerCase(), expectedSig.toLowerCase())) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf-8'));
+    if (!parsed || typeof parsed.u !== 'string' || typeof parsed.exp !== 'number') {
+      return null;
+    }
+    if (parsed.exp < Date.now()) {
+      return null;
+    }
+    return { username: parsed.u, expiresAt: parsed.exp };
+  } catch {
+    return null;
+  }
 }
 
 function requireAdminAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
@@ -213,9 +278,8 @@ function requireAdminAuth(req: express.Request, res: express.Response, next: exp
     return res.status(401).json({ status: 'error', message: 'Autenticação administrativa necessária.' });
   }
   const token = authHeader.slice('Bearer '.length).trim();
-  const session = adminSessions.get(token);
-  if (!session || session.expiresAt < Date.now()) {
-    if (session) adminSessions.delete(token);
+  const session = verifyAdminToken(token);
+  if (!session) {
     return res.status(401).json({ status: 'error', message: 'Sessão administrativa expirada ou inválida.' });
   }
   (req as any).adminUser = session.username;
@@ -289,6 +353,16 @@ app.post('/api/admin/login', (req, res) => {
     });
   }
 
+  if (envPasscode && envUsername) {
+    const envUserMatches = envUsername.toLowerCase() === username.toLowerCase();
+    const envPassMatches = constantTimeStringEqual(password, envPasscode);
+    if (envUserMatches && envPassMatches) {
+      const token = issueAdminToken(envUsername);
+      return res.status(200).json({ status: 'success', token, username: envUsername });
+    }
+    return res.status(401).json({ status: 'error', message: 'Login ou senha incorretos.' });
+  }
+
   if (store.adminAuth) {
     const candidate = hashPasscode(password, store.adminAuth.salt);
     const hashMatches = constantTimeStringEqual(candidate.hash, store.adminAuth.hash);
@@ -302,12 +376,10 @@ app.post('/api/admin/login', (req, res) => {
   }
 
   if (envPasscode) {
-    const envUserMatches = !envUsername || envUsername.toLowerCase() === username.toLowerCase();
     const envPassMatches = constantTimeStringEqual(password, envPasscode);
-    if (envUserMatches && envPassMatches) {
-      const resolvedUser = envUsername || username;
-      const token = issueAdminToken(resolvedUser);
-      return res.status(200).json({ status: 'success', token, username: resolvedUser });
+    if (envPassMatches) {
+      const token = issueAdminToken(username);
+      return res.status(200).json({ status: 'success', token, username });
     }
   }
 
@@ -317,7 +389,7 @@ app.post('/api/admin/login', (req, res) => {
 app.post('/api/admin/logout', (req, res) => {
   const authHeader = req.headers.authorization || '';
   if (authHeader.startsWith('Bearer ')) {
-    adminSessions.delete(authHeader.slice('Bearer '.length).trim());
+    revokedAdminTokens.add(authHeader.slice('Bearer '.length).trim());
   }
   return res.status(200).json({ status: 'success' });
 });
@@ -477,6 +549,11 @@ app.get('/api/events', (req, res) => {
     timestamp: Date.now()
   });
   res.write(`data: ${initialPayload}\n\n`);
+
+  // Em ambiente serverless (Netlify Functions), encerra após o snapshot inicial (o cliente usa polling automático)
+  if (IS_SERVERLESS) {
+    return res.end();
+  }
 
   sseClients.add(res);
 
@@ -1151,7 +1228,7 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
 
 // Integração do Vite SPA (dev via tsx) com fallback automático para dist/ (produção via node)
 async function startServer() {
-  const distPath = path.resolve(__dirname, 'dist');
+  const distPath = path.resolve(currentDirname, 'dist');
   const distIndexPath = path.resolve(distPath, 'index.html');
   const runningUnderTsx = process.execArgv.some((arg) => arg.includes('tsx'));
   const shouldServeStatic =
@@ -1186,4 +1263,11 @@ async function startServer() {
   });
 }
 
-startServer();
+const isDirectEntry =
+  !IS_SERVERLESS &&
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === path.resolve(currentFilename);
+
+if (isDirectEntry) {
+  startServer();
+}

@@ -8,8 +8,8 @@ if (!admin.apps.length) {
 }
 const db = admin.firestore();
 
-const mpClient = new MercadoPagoConfig({ 
-  accessToken: process.env.MERCADO_PAGO_ACCESS_TOKEN || "APP_USR-6761223417522680-102623-72e09b6bce2ebb4cad340a0b008979e7-327248121"
+const mpClient = new MercadoPagoConfig({
+  accessToken: process.env.MERCADO_PAGO_ACCESS_TOKEN || ""
 });
 
 // 1. Webhook que recebe a confirmação de pagamento Pix do Mercado Pago
