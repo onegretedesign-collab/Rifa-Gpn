@@ -222,6 +222,11 @@ function requireAdminAuth(req: express.Request, res: express.Response, next: exp
   next();
 }
 
+app.use('/api/admin', (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  next();
+});
+
 app.get('/api/admin/auth-status', (_req, res) => {
   const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
   const configured = Boolean(store.adminAuth || envPasscode);
@@ -1144,12 +1149,18 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
   return next(err);
 });
 
-// Integração do Vite SPA (dev) com fallback automático para dist/ (produção)
+// Integração do Vite SPA (dev via tsx) com fallback automático para dist/ (produção via node)
 async function startServer() {
   const distPath = path.resolve(__dirname, 'dist');
+  const distIndexPath = path.resolve(distPath, 'index.html');
+  const runningUnderTsx = process.execArgv.some((arg) => arg.includes('tsx'));
+  const shouldServeStatic =
+    process.env.NODE_ENV === 'production' ||
+    (!runningUnderTsx && fs.existsSync(distIndexPath));
+
   let mountedVite = false;
 
-  if (process.env.NODE_ENV !== 'production') {
+  if (!shouldServeStatic) {
     try {
       const { createServer } = await import('vite');
       const vite = await createServer({
@@ -1166,12 +1177,12 @@ async function startServer() {
   if (!mountedVite) {
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
-      res.sendFile(path.resolve(distPath, 'index.html'));
+      res.sendFile(distIndexPath);
     });
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`🚀 Servidor Rifashowgpn rodando na porta ${PORT}`);
+    console.log(`🚀 Servidor Rifashowgpn rodando na porta ${PORT} (${mountedVite ? 'dev/vite' : 'prod/dist'})`);
   });
 }
 

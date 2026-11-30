@@ -241,7 +241,8 @@ export default function AdminDashboard() {
       });
 
       if (!res || !isJson) {
-        setLoginError('A sessão do navegador expirou ou o servidor está reiniciando. Atualize a página e tente novamente.');
+        const statusInfo = res ? ` (HTTP ${res.status})` : '';
+        setLoginError(`A sessão do navegador precisa ser recarregada${statusInfo}. Clique em "Recarregar" e tente entrar novamente.`);
         return;
       }
 
@@ -256,8 +257,8 @@ export default function AdminDashboard() {
       setLoginPass('');
       setLoginError('');
       toast.success(`Acesso liberado! Bem-vindo, ${data.username || 'Admin'}.`, 'Login Autorizado');
-    } catch {
-      setLoginError('Erro de conexão ao autenticar no servidor. Verifique sua conexão ou atualize a página.');
+    } catch (err: any) {
+      setLoginError(`Erro de conexão ao autenticar no servidor (${err?.message || 'sem resposta'}). Atualize a página e tente novamente.`);
     } finally {
       setIsSubmittingLogin(false);
     }
@@ -482,9 +483,20 @@ export default function AdminDashboard() {
             </div>
 
             {loginError && (
-              <div className="mb-4 p-3 bg-red-950/60 border border-red-500/40 rounded-xl flex items-center gap-2.5 text-xs text-red-300">
-                <AlertCircle className="w-4 h-4 text-red-400 flex-shrink-0" />
-                <span>{loginError}</span>
+              <div className="mb-4 p-3 bg-red-950/60 border border-red-500/40 rounded-xl flex items-start justify-between gap-2.5 text-xs text-red-300">
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 text-red-400 flex-shrink-0 mt-0.5" />
+                  <span>{loginError}</span>
+                </div>
+                {loginError.includes('recarregada') || loginError.includes('conexão') ? (
+                  <button
+                    type="button"
+                    onClick={() => window.location.reload()}
+                    className="flex-shrink-0 px-2.5 py-1 bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 rounded-lg text-[11px] font-bold text-red-200 transition cursor-pointer"
+                  >
+                    Recarregar
+                  </button>
+                ) : null}
               </div>
             )}
 
@@ -502,7 +514,11 @@ export default function AdminDashboard() {
                     type="text"
                     required
                     autoFocus
-                    placeholder="Ex: Admin"
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    placeholder="Digite seu usuário"
                     value={loginUser}
                     onChange={(e) => {
                       setLoginUser(e.target.value);
@@ -526,6 +542,10 @@ export default function AdminDashboard() {
                     type={showPassword ? 'text' : 'password'}
                     required
                     minLength={isClaimMode ? 6 : 1}
+                    autoComplete={isClaimMode ? 'new-password' : 'current-password'}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     placeholder={isClaimMode ? 'Crie uma senha segura' : 'Digite sua senha'}
                     value={loginPass}
                     onChange={(e) => {

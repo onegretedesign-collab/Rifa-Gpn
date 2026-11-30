@@ -181,10 +181,10 @@
     }
   ],
   "adminAuth": {
-    "username": "Gpn",
-    "salt": "b7961b7de35cf190d538cc2102f7e76e",
-    "hash": "e391e4add888470cd87b2f7fb554188372d14cdd8605057c4883020f75547d99dab953086bd278bc7f73b98a0b596b84f4c352f23db2190d45080a5ad29afe3c",
-    "claimedAt": "2026-11-30T12:14:52.367Z"
+    "username": "partnegra",
+    "salt": "ac474089b195dab1bf7949ddfb80c428",
+    "hash": "5a76695f19ae0ac8834d6bef54bf5bf17b9d94eb9fa3a463649e25c86adffed7874f4639987b023b66f1d7bb65d47984ce64a25dd0510245b7809e4e69e7aa57",
+    "claimedAt": "2026-11-30T13:04:26.525Z"
   },
   "lastUpdated": 1796041608517
 }
