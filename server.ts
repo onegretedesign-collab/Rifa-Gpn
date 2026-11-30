@@ -48,7 +48,14 @@ function getMpRuntimeConfig() {
     ''
   ).trim();
   const webhookSecret = (process.env.MP_WEBHOOK_SECRET || '').trim();
-  const siteUrl = (process.env.SITE_URL || process.env.APP_URL || 'https://rifashowgpn.com.br').trim();
+  const explicitSiteUrl = (
+    process.env.SITE_URL ||
+    process.env.APP_URL ||
+    process.env.URL ||
+    process.env.DEPLOY_PRIME_URL ||
+    ''
+  ).trim();
+  const siteUrl = explicitSiteUrl || 'https://rifashowgpn.com.br';
   const webhookUrl = buildWebhookUrl(siteUrl);
 
   return {
@@ -57,6 +64,7 @@ function getMpRuntimeConfig() {
     accessToken,
     webhookSecret,
     siteUrl,
+    hasExplicitSiteUrl: Boolean(explicitSiteUrl),
     webhookUrl
   };
 }
@@ -75,6 +83,141 @@ function createMercadoPagoPaymentClient(): { payment: Payment; user: User; confi
     user: new User(mpClient),
     config
   };
+}
+
+// =========================================================================
+// 0B. INTEGRAÇÃO FIRESTORE REST API (LEITURA AUTORITATIVA SEM IAM)
+// =========================================================================
+interface FirebaseAppletConfig {
+  projectId: string;
+  firestoreDatabaseId?: string;
+}
+
+let cachedFirebaseCfg: FirebaseAppletConfig | null = null;
+
+function getFirebaseAppletConfig(): FirebaseAppletConfig | null {
+  if (cachedFirebaseCfg) return cachedFirebaseCfg;
+  const candidates = [
+    path.resolve(currentDirname, 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), 'firebase-applet-config.json')
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) {
+        const parsed = JSON.parse(fs.readFileSync(candidate, 'utf-8'));
+        if (parsed?.projectId) {
+          cachedFirebaseCfg = {
+            projectId: String(parsed.projectId),
+            firestoreDatabaseId: parsed.firestoreDatabaseId ? String(parsed.firestoreDatabaseId) : '(default)'
+          };
+          return cachedFirebaseCfg;
+        }
+      }
+    } catch {
+      // try next
+    }
+  }
+  return null;
+}
+
+function decodeFirestoreValue(val: any): any {
+  if (!val || typeof val !== 'object') return null;
+  if ('stringValue' in val) return val.stringValue;
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('timestampValue' in val) return val.timestampValue;
+  if ('nullValue' in val) return null;
+  if ('arrayValue' in val) {
+    const arr = Array.isArray(val.arrayValue?.values) ? val.arrayValue.values : [];
+    return arr.map((item: any) => decodeFirestoreValue(item));
+  }
+  if ('mapValue' in val) {
+    const out: Record<string, any> = {};
+    const fields = val.mapValue?.fields || {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = decodeFirestoreValue(v);
+    }
+    return out;
+  }
+  return null;
+}
+
+async function fetchFirestoreDocRest(collectionName: string, docId: string): Promise<Record<string, any> | null> {
+  const fbCfg = getFirebaseAppletConfig();
+  if (!fbCfg || !/^[a-zA-Z0-9_-]{1,128}$/.test(docId)) return null;
+  const dbId = encodeURIComponent(fbCfg.firestoreDatabaseId || '(default)');
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(fbCfg.projectId)}/databases/${dbId}/documents/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
+
+  try {
+    const res = await fetch(url, { headers: { Accept: 'application/json' } });
+    if (!res.ok) return null;
+    const raw: any = await res.json();
+    if (!raw?.fields) return null;
+    const decoded: Record<string, any> = { id: docId };
+    for (const [k, v] of Object.entries(raw.fields)) {
+      decoded[k] = decodeFirestoreValue(v);
+    }
+    return decoded;
+  } catch (err: any) {
+    console.warn(`[Firestore REST] Erro ao buscar ${collectionName}/${docId}:`, err?.message || err);
+    return null;
+  }
+}
+
+// Verificação criptográfica de Firebase ID Token (RS256 com certificados públicos do Google, sem IAM)
+let cachedGoogleCerts: { certs: Record<string, string>; fetchedAt: number } | null = null;
+const ADMIN_GOOGLE_EMAIL = (process.env.ADMIN_GOOGLE_EMAIL || 'onegretedesign@gmail.com').trim().toLowerCase();
+
+async function getGoogleSecureTokenCerts(): Promise<Record<string, string>> {
+  if (cachedGoogleCerts && Date.now() - cachedGoogleCerts.fetchedAt < 3600_000) {
+    return cachedGoogleCerts.certs;
+  }
+  const res = await fetch('https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com');
+  if (!res.ok) {
+    throw new Error('Falha ao obter certificados públicos do Google.');
+  }
+  const certs = (await res.json()) as Record<string, string>;
+  cachedGoogleCerts = { certs, fetchedAt: Date.now() };
+  return certs;
+}
+
+async function verifyFirebaseIdToken(idToken: string): Promise<{ uid: string; email: string; emailVerified: boolean } | null> {
+  const fbCfg = getFirebaseAppletConfig();
+  if (!fbCfg || !idToken || typeof idToken !== 'string') return null;
+
+  const parts = idToken.split('.');
+  if (parts.length !== 3) return null;
+
+  try {
+    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf-8'));
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf-8'));
+    if (header.alg !== 'RS256' || !header.kid) return null;
+
+    const certs = await getGoogleSecureTokenCerts();
+    const cert = certs[header.kid];
+    if (!cert) return null;
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${parts[0]}.${parts[1]}`);
+    verifier.end();
+    const signatureValid = verifier.verify(cert, Buffer.from(parts[2], 'base64url'));
+    if (!signatureValid) return null;
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (payload.aud !== fbCfg.projectId) return null;
+    if (payload.iss !== `https://securetoken.google.com/${fbCfg.projectId}`) return null;
+    if (typeof payload.exp !== 'number' || payload.exp <= nowSec) return null;
+    if (!payload.sub || typeof payload.sub !== 'string') return null;
+
+    return {
+      uid: payload.sub,
+      email: String(payload.email || '').trim().toLowerCase(),
+      emailVerified: Boolean(payload.email_verified)
+    };
+  } catch {
+    return null;
+  }
 }
 
 // =========================================================================
@@ -386,6 +529,31 @@ app.post('/api/admin/login', (req, res) => {
   return res.status(401).json({ status: 'error', message: 'Login ou senha incorretos.' });
 });
 
+app.post('/api/admin/firebase-login', async (req, res) => {
+  try {
+    const idToken = String(req.body?.idToken || '').trim();
+    if (!idToken) {
+      return res.status(400).json({ status: 'error', message: 'Token Google ausente.' });
+    }
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified || !verified.emailVerified || verified.email !== ADMIN_GOOGLE_EMAIL) {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Esta conta Google não possui permissão de administrador.'
+      });
+    }
+    const token = issueAdminToken(verified.email);
+    return res.status(200).json({
+      status: 'success',
+      token,
+      username: verified.email
+    });
+  } catch (err: any) {
+    console.error('[Admin Firebase Login] Erro:', err?.message || err);
+    return res.status(500).json({ status: 'error', message: 'Erro ao validar sessão Google.' });
+  }
+});
+
 app.post('/api/admin/logout', (req, res) => {
   const authHeader = req.headers.authorization || '';
   if (authHeader.startsWith('Bearer ')) {
@@ -632,7 +800,7 @@ app.get('/api/mp/admin-config', requireAdminAuth, (_req, res) => {
         scope: 'backend_secret_only'
       },
       SITE_URL: {
-        configured: Boolean(process.env.SITE_URL || process.env.APP_URL),
+        configured: cfg.hasExplicitSiteUrl,
         value: cfg.siteUrl,
         scope: 'backend_webhook'
       }
@@ -701,15 +869,24 @@ app.post('/api/mp/process-payment', async (req, res) => {
       });
     }
 
-    const orderIndex = store.orders.findIndex((o) => o.id === orderId);
-    if (orderIndex < 0) {
+    let orderIndex = store.orders.findIndex((o) => o.id === orderId);
+    let order: any = orderIndex >= 0 ? store.orders[orderIndex] : null;
+
+    // Fonte autoritativa na nuvem: lê o pedido diretamente do Firebase Firestore
+    if (!order) {
+      const firestoreOrder = await fetchFirestoreDocRest('orders', orderId);
+      if (firestoreOrder) {
+        order = firestoreOrder;
+      }
+    }
+
+    if (!order) {
       return res.status(404).json({
         status: 'error',
-        message: 'Pedido não encontrado no servidor. Atualize a página e tente novamente.'
+        message: 'Pedido não encontrado no banco de dados. Atualize a página e tente novamente.'
       });
     }
 
-    const order = store.orders[orderIndex];
     if (order.status === 'paid') {
       return res.status(200).json({
         status: 'success',
@@ -723,7 +900,12 @@ app.post('/api/mp/process-payment', async (req, res) => {
       });
     }
 
+    const firestoreCampaign = order.campaign_id
+      ? await fetchFirestoreDocRest('campaigns', String(order.campaign_id))
+      : null;
+
     const activeCampaign =
+      firestoreCampaign ||
       store.campaigns.find((c: any) => c.id === order.campaign_id) ||
       store.campaigns[0] ||
       DEFAULT_CAMPAIGN;
@@ -825,13 +1007,22 @@ app.post('/api/mp/process-payment', async (req, res) => {
       requestOptions: { idempotencyKey }
     });
 
-    const updatedOrder = syncOrderWithMpPayment(orderIndex, mpResponse);
-    saveStore(store);
-    broadcastStoreUpdate('mp_payment_processed', {
-      orderId: updatedOrder.id,
-      paymentId: String(mpResponse.id),
-      mpStatus: mpResponse.status
-    });
+    const mappedOrderStatus =
+      mpResponse.status === 'approved'
+        ? 'paid'
+        : mpResponse.status === 'rejected' || mpResponse.status === 'cancelled'
+          ? 'rejected'
+          : 'pending';
+
+    if (orderIndex >= 0) {
+      const updatedOrder = syncOrderWithMpPayment(orderIndex, mpResponse);
+      saveStore(store);
+      broadcastStoreUpdate('mp_payment_processed', {
+        orderId: updatedOrder.id,
+        paymentId: String(mpResponse.id),
+        mpStatus: mpResponse.status
+      });
+    }
 
     return res.status(200).json({
       status: 'success',
@@ -842,8 +1033,8 @@ app.post('/api/mp/process-payment', async (req, res) => {
       transaction_amount: Number(mpResponse.transaction_amount ?? authoritativeAmount),
       pricing: authoritativePricing,
       payment_method_id: mpResponse.payment_method_id || paymentMethodId,
-      order_id: updatedOrder.id,
-      order_status: updatedOrder.status,
+      order_id: order.id,
+      order_status: mappedOrderStatus,
       idempotency_key: idempotencyKey
     });
   } catch (error: any) {

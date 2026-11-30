@@ -1,6 +1,24 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { collection, query, onSnapshot, addDoc, updateDoc, doc, serverTimestamp, orderBy } from 'firebase/firestore';
-import { db, Campaign, Order, simulatePixPaymentConfirmation, resetRifasDemoData, resetAllPurchases, markOrderAsPaid } from '../services/firebaseConfig';
+import { collection, query, onSnapshot, setDoc, updateDoc, doc, serverTimestamp, orderBy } from 'firebase/firestore';
+import type { User as FirebaseUser } from 'firebase/auth';
+import {
+  db,
+  Campaign,
+  Order,
+  ADMIN_BOOTSTRAP_EMAIL,
+  signInAdminWithGoogle,
+  signOutAdminGoogle,
+  subscribeToFirebaseAuth,
+  ensureDefaultCampaignExists,
+  fetchAdminOrderPii,
+  normalizeTimestamp,
+  handleFirestoreError,
+  OperationType,
+  simulatePixPaymentConfirmation,
+  resetRifasDemoData,
+  resetAllPurchases,
+  markOrderAsPaid
+} from '../services/firebaseConfig';
 import {
   DollarSign,
   Ticket,
@@ -91,7 +109,16 @@ export default function AdminDashboard() {
   const [mpTestResult, setMpTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [copiedWebhook, setCopiedWebhook] = useState<boolean>(false);
 
-  const isAuthenticated = Boolean(adminToken);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [firebaseAuthReady, setFirebaseAuthReady] = useState<boolean>(false);
+  const [isGoogleSigningIn, setIsGoogleSigningIn] = useState<boolean>(false);
+
+  const isFirebaseAdmin = Boolean(
+    firebaseUser &&
+      firebaseUser.emailVerified &&
+      firebaseUser.email?.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL
+  );
+  const isAuthenticated = Boolean(adminToken || isFirebaseAdmin);
 
   const fetchAdminJson = useCallback(async (url: string, init: RequestInit = {}, retryOnTransient = true) => {
     const mergedHeaders: Record<string, string> = {
@@ -136,6 +163,94 @@ export default function AdminDashboard() {
 
     return { res: lastRes, data: lastData, isJson: lastIsJson };
   }, []);
+
+  // Subscribe to Firebase Google Auth state
+  useEffect(() => {
+    const unsub = subscribeToFirebaseAuth((user) => {
+      setFirebaseUser(user);
+      setFirebaseAuthReady(true);
+    });
+    return () => unsub();
+  }, []);
+
+  // Seed default campaign once when a verified Google Admin signs in
+  useEffect(() => {
+    if (!isFirebaseAdmin || !firebaseUser) return;
+    ensureDefaultCampaignExists().catch((err) => {
+      console.error('Erro ao garantir campanha padrão no Firestore:', err);
+    });
+  }, [isFirebaseAdmin, firebaseUser]);
+
+  // Auto-exchange verified Google Admin ID token for backend Admin Bearer token
+  useEffect(() => {
+    if (!isFirebaseAdmin || !firebaseUser || adminToken) return;
+    let active = true;
+
+    firebaseUser
+      .getIdToken()
+      .then((idToken) =>
+        fetchAdminJson('/api/admin/firebase-login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken })
+        })
+      )
+      .then(({ res, data, isJson }) => {
+        if (!active) return;
+        if (res?.ok && isJson && data?.token) {
+          setAdminToken(data.token);
+          setAdminUsername(data.username || firebaseUser.email || 'Admin');
+        }
+      })
+      .catch(() => {
+        // silent
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [isFirebaseAdmin, firebaseUser, adminToken, fetchAdminJson]);
+
+  const handleGoogleAdminLogin = async () => {
+    setLoginError('');
+    setIsGoogleSigningIn(true);
+    try {
+      const user = await signInAdminWithGoogle();
+      if (!user.emailVerified || user.email?.toLowerCase() !== ADMIN_BOOTSTRAP_EMAIL) {
+        await signOutAdminGoogle().catch(() => {});
+        setLoginError(
+          `A conta ${user.email || 'selecionada'} não está autorizada. Entre com a conta Google administradora (${ADMIN_BOOTSTRAP_EMAIL}).`
+        );
+        return;
+      }
+
+      await ensureDefaultCampaignExists();
+      const idToken = await user.getIdToken();
+      const { res, data, isJson } = await fetchAdminJson('/api/admin/firebase-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken })
+      });
+      if (res?.ok && isJson && data?.token) {
+        setAdminToken(data.token);
+      }
+      setAdminUsername(user.email || 'Admin');
+      toast.success('Conectado com segurança ao Banco de Dados na Nuvem (Firestore)!', 'Login Google Autorizado');
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      if (code === 'auth/popup-closed-by-user') {
+        setLoginError('Janela de login do Google fechada antes de concluir.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setLoginError(
+          'Domínio ainda não autorizado no Firebase Auth. Adicione este domínio em Firebase Console → Authentication → Settings → Authorized domains.'
+        );
+      } else {
+        setLoginError(err?.message || 'Não foi possível entrar com o Google.');
+      }
+    } finally {
+      setIsGoogleSigningIn(false);
+    }
+  };
 
   // Check server admin auth configuration status on mount
   useEffect(() => {
@@ -273,6 +388,8 @@ export default function AdminDashboard() {
     setLoginPass('');
     setConfirmPass('');
 
+    await signOutAdminGoogle().catch(() => {});
+
     if (token) {
       fetch('/api/admin/logout', {
         method: 'POST',
@@ -286,30 +403,87 @@ export default function AdminDashboard() {
   };
 
   useEffect(() => {
-    if (!isAuthenticated || !adminToken) {
+    if (!isAuthenticated) {
+      setLoading(false);
+      return;
+    }
+
+    if (adminToken) {
+      loadMpAdminConfig(adminToken);
+    }
+
+    // Only attach Firestore admin listeners once Google Firebase Admin Auth is verified
+    if (!firebaseAuthReady || !isFirebaseAdmin) {
       setLoading(false);
       return;
     }
 
     setLoading(true);
-    loadMpAdminConfig(adminToken);
 
-    const unsubCamp = onSnapshot(query(collection(db, 'campaigns'), orderBy('createdAt', 'desc')), (s) => {
-      setCampaigns(s.docs.map((d: any) => ({ id: d.id, ...d.data() })));
-    });
+    const unsubCamp = onSnapshot(
+      query(collection(db, 'campaigns'), orderBy('createdAt', 'desc')),
+      (s) => {
+        setCampaigns(
+          s.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<Campaign, 'id'>),
+            createdAt: normalizeTimestamp(d.data().createdAt)
+          }))
+        );
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'campaigns');
+      }
+    );
 
-    const unsubOrders = onSnapshot(collection(db, 'orders'), (s) => {
-      const list = s.docs.map((d: any) => ({ id: d.id, ...d.data() }));
-      list.sort((a: any, b: any) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-      setOrders(list);
-      setLoading(false);
-    });
+    const unsubOrders = onSnapshot(
+      collection(db, 'orders'),
+      async (s) => {
+        const baseList = s.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            ...data,
+            buyer_name: data.buyer_display_name || 'Participante',
+            buyer_phone: data.phone_last4 ? `••••-${data.phone_last4}` : '',
+            createdAt: normalizeTimestamp(data.createdAt),
+            updatedAt: normalizeTimestamp(data.updatedAt),
+            paidAt: normalizeTimestamp(data.paidAt)
+          } as Order;
+        });
+
+        // Hydrate full buyer PII from Admin-only vault (/orders/{orderId}/private/pii)
+        const hydrated = await Promise.all(
+          baseList.map(async (ord) => {
+            const pii = await fetchAdminOrderPii(ord.id);
+            if (!pii) return ord;
+            return {
+              ...ord,
+              buyer_name: pii.buyer_name || ord.buyer_name,
+              buyer_phone: pii.buyer_phone || ord.buyer_phone,
+              buyer_cpf: pii.buyer_cpf || ord.buyer_cpf,
+              buyer_email: pii.buyer_email || ord.buyer_email
+            };
+          })
+        );
+
+        hydrated.sort(
+          (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+        );
+        setOrders(hydrated);
+        setLoading(false);
+      },
+      (err) => {
+        setLoading(false);
+        handleFirestoreError(err, OperationType.LIST, 'orders');
+      }
+    );
 
     return () => {
       unsubCamp();
       unsubOrders();
     };
-  }, [isAuthenticated, adminToken, loadMpAdminConfig]);
+  }, [isAuthenticated, adminToken, firebaseAuthReady, isFirebaseAdmin, loadMpAdminConfig]);
 
   const paidOrders = orders.filter(o => o.status === 'paid');
   const pendingOrders = orders.filter(o => o.status === 'pending');
@@ -318,39 +492,72 @@ export default function AdminDashboard() {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) return;
+    const cleanTitle = title.trim().slice(0, 140);
+    if (!isFirebaseAdmin) {
+      toast.info('Conecte sua conta Google de administrador para criar campanhas no Firestore.');
+      return;
+    }
+    if (cleanTitle.length < 3) {
+      toast.error('O título da campanha deve ter pelo menos 3 caracteres.');
+      return;
+    }
 
-    await addDoc(collection(db, 'campaigns'), {
-      title: title.trim(),
-      description: description.trim() || 'Participe agora deste super sorteio oficial!',
-      price_per_ticket: parseFloat(price.replace(',', '.')) || 30.0,
-      bulk_price_per_ticket: 20.0,
-      bulk_min_exclusive: 5,
-      total_tickets: parseInt(totalTickets, 10) || 1000,
-      imageUrl: imageUrl.trim() || 'https://i.postimg.cc/PqCc2GLm/fundo.png',
-      status: 'active',
-      createdAt: serverTimestamp()
-    });
+    const parsedPrice = parseFloat(price.replace(',', '.'));
+    const safePrice = Number.isFinite(parsedPrice) && parsedPrice > 0 ? Math.min(10000, parsedPrice) : 30.0;
+    const parsedTickets = parseInt(totalTickets, 10);
+    const safeTickets = Number.isFinite(parsedTickets) ? Math.max(10, Math.min(10000, parsedTickets)) : 1000;
 
-    setIsModalOpen(false);
-    setTitle('');
-    setDescription('');
-    setPrice('30.00');
-    setTotalTickets('1000');
-    setImageUrl('');
+    const newId = `camp_${Date.now().toString(36)}`;
+    try {
+      await setDoc(doc(db, 'campaigns', newId), {
+        title: cleanTitle,
+        description: (description.trim() || 'Participe agora deste super sorteio oficial!').slice(0, 600),
+        price_per_ticket: safePrice,
+        bulk_price_per_ticket: 20.0,
+        bulk_min_exclusive: 5,
+        total_tickets: safeTickets,
+        imageUrl: (imageUrl.trim() || 'https://i.postimg.cc/PqCc2GLm/fundo.png').slice(0, 500),
+        status: 'active',
+        featured: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+
+      setIsModalOpen(false);
+      setTitle('');
+      setDescription('');
+      setPrice('30.00');
+      setTotalTickets('1000');
+      setImageUrl('');
+      toast.success('Nova rifa criada no banco de dados!', 'Rifa Criada');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `campaigns/${newId}`);
+    }
   };
 
   const toggleStatus = async (id: string, currentStatus: string) => {
-    await updateDoc(doc(db, 'campaigns', id), {
-      status: currentStatus === 'active' ? 'paused' : 'active'
-    });
+    if (!isFirebaseAdmin) {
+      toast.info('Conecte sua conta Google de administrador para alterar campanhas.');
+      return;
+    }
+    try {
+      await updateDoc(doc(db, 'campaigns', id), {
+        status: currentStatus === 'active' ? 'paused' : 'active',
+        updatedAt: serverTimestamp()
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `campaigns/${id}`);
+    }
   };
 
   const handleApproveOrderManual = async (orderId: string) => {
-    if (!adminToken) return;
+    if (!isFirebaseAdmin) {
+      toast.info('Conecte sua conta Google de administrador para aprovar pedidos.');
+      return;
+    }
     setActionLoadingId(orderId);
     try {
-      await simulatePixPaymentConfirmation(orderId, adminToken);
+      await simulatePixPaymentConfirmation(orderId, adminToken || undefined);
       toast.success('Pedido aprovado e números confirmados!', 'Baixa Manual');
     } catch (err: any) {
       console.error(err);
@@ -383,7 +590,7 @@ export default function AdminDashboard() {
       if (checkRes?.ok && isJson) {
         if (data.approved && data.approved.length > 0) {
           for (const app of data.approved) {
-            await markOrderAsPaid(app.orderId, app.paymentId, app, adminToken || undefined);
+            await markOrderAsPaid(app.orderId, app.paymentId, app);
           }
           toast.success(`${data.approved.length} pagamento(s) baixado(s) e confirmado(s)!`, 'Mercado Pago Sincronizado');
         } else if (!silent) {
@@ -442,17 +649,25 @@ export default function AdminDashboard() {
     setTimeout(() => setCopiedWebhook(false), 2200);
   };
 
-  const handleResetPurchases = () => {
-    if (!adminToken) return;
+  const handleResetPurchases = async () => {
+    if (!isFirebaseAdmin) {
+      toast.info('Conecte sua conta Google de administrador para zerar as compras no banco de dados.');
+      return;
+    }
     if (window.confirm('Tem certeza que deseja zerar todas as compras e liberar todos os 1000 números?')) {
-      resetAllPurchases(adminToken);
+      try {
+        await resetAllPurchases(adminToken || undefined);
+        toast.success('Todas as compras foram zeradas e os 1.000 números foram liberados!', 'Rifa Zerada');
+      } catch (err: any) {
+        toast.error(err?.message || 'Erro ao zerar compras.');
+      }
     }
   };
 
   // Auth loading state
-  if (authMode === 'loading') {
+  if (authMode === 'loading' || !firebaseAuthReady) {
     return (
-      <div className="min-h-[calc(100vh-4rem)] flex items-center justify-center p-4">
+      <div className="min-h-[calc(100dvh-3.5rem)] flex items-center justify-center p-4">
         <Loader2 className="w-7 h-7 animate-spin text-emerald-500" />
       </div>
     );
@@ -463,9 +678,9 @@ export default function AdminDashboard() {
     const isClaimMode = authMode === 'claim_required';
 
     return (
-      <div className="min-h-[calc(100vh-4rem)] flex items-center justify-center p-4">
+      <div className="min-h-[calc(100dvh-3.5rem)] w-full flex items-center justify-center px-3 sm:px-4 py-6">
         <div className="w-full max-w-md">
-          <div className="bg-neutral-900 border border-neutral-800 rounded-3xl p-6 sm:p-8 shadow-2xl relative overflow-hidden">
+          <div className="bg-neutral-900 border border-neutral-800 rounded-3xl p-5 sm:p-8 shadow-2xl relative overflow-hidden">
             <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-emerald-500 via-teal-400 to-emerald-500" />
 
             <div className="text-center mb-6">
@@ -499,6 +714,35 @@ export default function AdminDashboard() {
                 ) : null}
               </div>
             )}
+
+            {/* 1-Click Google Admin Sign-In for Firebase Firestore Cloud DB */}
+            <div className="mb-5 space-y-3">
+              <button
+                type="button"
+                disabled={isGoogleSigningIn}
+                onClick={handleGoogleAdminLogin}
+                className="w-full py-3.5 px-4 bg-white hover:bg-neutral-100 text-neutral-950 font-black text-sm rounded-xl shadow-lg flex items-center justify-center gap-2.5 transition cursor-pointer disabled:opacity-50"
+              >
+                {isGoogleSigningIn ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <>
+                    <ShieldCheck className="w-4 h-4 text-emerald-600 stroke-[2.5]" />
+                    <span>Entrar com Google (Admin Nuvem)</span>
+                  </>
+                )}
+              </button>
+              <p className="text-[11px] text-neutral-500 text-center">
+                Recomendado: libera acesso permanente aos pedidos no Firebase Firestore e às chaves do Mercado Pago.
+              </p>
+              <div className="flex items-center gap-3 pt-1">
+                <div className="h-px flex-1 bg-neutral-800" />
+                <span className="text-[10px] uppercase tracking-wider text-neutral-500 font-semibold">
+                  ou acesso com usuário e senha
+                </span>
+                <div className="h-px flex-1 bg-neutral-800" />
+              </div>
+            </div>
 
             <form onSubmit={isClaimMode ? handleClaimAdmin : handleLogin} className="space-y-4">
               <div>
@@ -734,7 +978,7 @@ export default function AdminDashboard() {
           </button>
           <button
             type="button"
-            onClick={() => adminToken && resetRifasDemoData(adminToken)}
+            onClick={() => isFirebaseAdmin && resetRifasDemoData(adminToken || undefined)}
             className="flex items-center gap-1.5 px-3 py-2 bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 rounded-xl text-neutral-400 hover:text-white text-xs transition cursor-pointer"
             title="Restaurar campanha padrão"
           >
@@ -759,6 +1003,29 @@ export default function AdminDashboard() {
           </button>
         </div>
       </div>
+
+      {/* Firebase Cloud Database Connection Banner (when logged in only with classic username/password) */}
+      {!isFirebaseAdmin && (
+        <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-amber-200">
+            <AlertCircle className="w-4 h-4 text-amber-400 flex-shrink-0 mt-0.5" />
+            <div>
+              <strong className="text-white block">Conecte sua conta Google para ver os pedidos salvos na nuvem</strong>
+              <span className="text-amber-200/80">
+                Os pedidos e dados dos compradores estão protegidos no Firebase Firestore. Clique ao lado para autenticar como administrador ({ADMIN_BOOTSTRAP_EMAIL}).
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={isGoogleSigningIn}
+            onClick={handleGoogleAdminLogin}
+            className="flex-shrink-0 px-4 py-2.5 bg-white hover:bg-neutral-100 text-neutral-950 font-black rounded-xl text-xs transition cursor-pointer disabled:opacity-50"
+          >
+            {isGoogleSigningIn ? 'Conectando...' : 'Conectar Google Admin'}
+          </button>
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1026,10 +1293,10 @@ export default function AdminDashboard() {
                       <div className="flex items-center gap-1.5">
                         <a
                           href={generateWhatsAppLink(
-                            ord.buyer_phone,
+                            ord.buyer_phone || '',
                             generateWhatsAppTicketMessage({
-                              buyerName: ord.buyer_name,
-                              buyerPhone: ord.buyer_phone,
+                              buyerName: ord.buyer_name || ord.buyer_display_name || 'Participante',
+                              buyerPhone: ord.buyer_phone || '',
                               orderId: ord.id,
                               selectedNumbers: ord.selected_numbers || [],
                               totalAmount: ord.total_amount,

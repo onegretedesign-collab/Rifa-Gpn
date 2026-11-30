@@ -22,7 +22,11 @@ import {
   generateIdempotencyKey,
   MpPublicConfig
 } from '../services/mpBricksService';
-import { fetchServerState } from '../services/firebaseConfig';
+import {
+  attachPaymentToOrder,
+  markOrderAsPaid,
+  markOrderAsRejected
+} from '../services/firebaseConfig';
 import {
   formatCurrency,
   formatTicketNumber,
@@ -143,7 +147,6 @@ export default function MercadoPagoBricksCheckout({
     setMpStatus('approved');
     setStep('approved');
     await unmountStatusBrick();
-    await fetchServerState();
 
     if (!approvedNotifiedRef.current) {
       approvedNotifiedRef.current = true;
@@ -244,11 +247,27 @@ export default function MercadoPagoBricksCheckout({
                     setPaymentId(returnedId);
                     setMpStatus(returnedStatus);
                     await unmountPaymentBrick();
-                    await fetchServerState();
 
                     if (returnedStatus === 'approved') {
+                      await markOrderAsPaid(order.id, returnedId, result);
                       await triggerApprovedState(returnedId);
+                    } else if (returnedStatus === 'rejected') {
+                      await markOrderAsRejected(
+                        order.id,
+                        returnedId,
+                        result.status_detail || '',
+                        result.payment_method_id || ''
+                      ).catch(() => {});
+                      setStep('status');
                     } else {
+                      if (returnedId) {
+                        await attachPaymentToOrder(order.id, {
+                          paymentId: returnedId,
+                          mp_status: returnedStatus,
+                          mp_status_detail: result.status_detail || '',
+                          payment_method_id: result.payment_method_id || ''
+                        }).catch(() => {});
+                      }
                       setStep('status');
                     }
                     resolve();
@@ -380,6 +399,7 @@ export default function MercadoPagoBricksCheckout({
 
         if (res.is_approved || latestStatus === 'approved') {
           stopped = true;
+          await markOrderAsPaid(order.id, paymentId, res).catch(() => {});
           await triggerApprovedState(paymentId);
         }
       } catch {
@@ -402,6 +422,7 @@ export default function MercadoPagoBricksCheckout({
       const latestStatus = String(res.payment_status || 'pending').toLowerCase();
       setMpStatus(latestStatus);
       if (res.is_approved || latestStatus === 'approved') {
+        await markOrderAsPaid(order.id, paymentId, res).catch(() => {});
         await triggerApprovedState(paymentId);
       } else {
         toast.info(

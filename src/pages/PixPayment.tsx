@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import { doc, onSnapshot } from 'firebase/firestore';
-import { db } from '../services/firebaseConfig';
+import { db, handleFirestoreError, OperationType, normalizeTimestamp } from '../services/firebaseConfig';
 import { Loader2, ArrowLeft, ShieldCheck, AlertCircle } from 'lucide-react';
 import MercadoPagoBricksCheckout from '../components/MercadoPagoBricksCheckout';
 
@@ -17,16 +17,31 @@ export default function PixPayment() {
       return;
     }
 
+    const path = `orders/${orderId}`;
     const orderRef = doc(db, 'orders', orderId);
-    const unsubscribe = onSnapshot(orderRef, (docSnap) => {
-      if (docSnap.exists()) {
-        const data = docSnap.data();
-        setOrder({ id: docSnap.id, ...data });
-      } else {
-        setOrder(null);
+    const unsubscribe = onSnapshot(
+      orderRef,
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data();
+          setOrder({
+            id: docSnap.id,
+            ...data,
+            buyer_name: data.buyer_name || data.buyer_display_name || 'Participante',
+            buyer_phone: data.buyer_phone || (data.phone_last4 ? `••••-${data.phone_last4}` : ''),
+            createdAt: normalizeTimestamp(data.createdAt),
+            paidAt: normalizeTimestamp(data.paidAt)
+          });
+        } else {
+          setOrder(null);
+        }
+        setLoading(false);
+      },
+      (err) => {
+        setLoading(false);
+        handleFirestoreError(err, OperationType.GET, path);
       }
-      setLoading(false);
-    });
+    );
 
     return () => unsubscribe();
   }, [orderId]);
@@ -63,9 +78,9 @@ export default function PixPayment() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col items-center p-4 pb-12">
+    <div className="min-h-[calc(100dvh-3.5rem)] w-full flex flex-col items-center px-0 sm:px-4 sm:py-5 pb-12">
       {/* Top back bar */}
-      <div className="w-full max-w-lg flex items-center justify-between py-2 mb-2">
+      <div className="w-full max-w-full sm:max-w-lg flex items-center justify-between px-4 sm:px-0 py-3 sm:py-2 sm:mb-2">
         <Link to="/" className="text-xs text-neutral-400 hover:text-white flex items-center gap-1 transition">
           <ArrowLeft className="w-4 h-4" /> Voltar para a rifa
         </Link>
@@ -74,7 +89,7 @@ export default function PixPayment() {
         </span>
       </div>
 
-      <div className="w-full max-w-lg bg-neutral-900 border border-neutral-800 rounded-3xl p-5 sm:p-6 shadow-2xl space-y-5">
+      <div className="w-full max-w-full sm:max-w-lg bg-neutral-900 border-y sm:border border-neutral-800 rounded-none sm:rounded-3xl p-4 sm:p-6 shadow-2xl space-y-5">
         <div className="flex items-center justify-between pb-4 border-b border-neutral-800">
           <div>
             <span className="text-sm font-black text-white block">Rifashowgpn</span>

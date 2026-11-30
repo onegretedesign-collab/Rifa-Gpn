@@ -1,7 +1,14 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { collection, query, where, addDoc, serverTimestamp, onSnapshot, doc } from 'firebase/firestore';
-import { db, Campaign } from '../services/firebaseConfig';
+import { collection, query, where, onSnapshot, doc } from 'firebase/firestore';
+import {
+  db,
+  Campaign,
+  DEFAULT_CAMPAIGN,
+  createRaffleOrderAtomic,
+  handleFirestoreError,
+  OperationType
+} from '../services/firebaseConfig';
 import { Ticket as TicketIcon, Sparkles, ShieldCheck, Loader2, Zap, Calendar, Music, TrendingUp, AlertCircle, CheckCircle2, Share2, MessageCircle, Copy, Check, X, CreditCard, Minus, Plus } from 'lucide-react';
 import { formatCurrency, formatPhone, formatTicketNumber, generateRaffleTickets, calculateProgress, formatCpf, cleanCpf, validateEmail, validateCpf, calculateTicketPricing, BASE_TICKET_PRICE, BULK_TICKET_PRICE, BULK_DISCOUNT_MIN_EXCLUSIVE, DRAW_ANNOUNCEMENT_THRESHOLD_PERCENT } from '../utils/raffle';
 import TicketGrid from '../components/TicketGrid';
@@ -37,75 +44,64 @@ export default function Home() {
   // Listen to the single active campaign
   useEffect(() => {
     const q = query(collection(db, 'campaigns'), where('status', '==', 'active'));
-    const unsubscribe = onSnapshot(q, (snap) => {
-      const list: Campaign[] = snap.docs.map((d: any) => ({ id: d.id, ...d.data() }));
-      if (list.length > 0) {
-        setCampaign(list[0]);
+    const unsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        const list: Campaign[] = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Campaign, 'id'>) }));
+        if (list.length > 0) {
+          setCampaign(list[0]);
+        } else {
+          setCampaign(DEFAULT_CAMPAIGN);
+        }
+        setLoading(false);
+      },
+      (err) => {
+        console.error('Erro ao carregar campanha no Firestore:', err);
+        setCampaign(DEFAULT_CAMPAIGN);
+        setLoading(false);
       }
-      setLoading(false);
-    }, (err) => {
-      console.error(err);
-      setLoading(false);
-    });
+    );
 
     return () => unsubscribe();
   }, []);
 
-  // Listen to tickets and orders in real-time so placed/fulfilled numbers are NEVER available again
+  // Listen to public non-PII tickets in real-time so reserved/paid numbers are NEVER available again
   useEffect(() => {
     if (!campaign) return;
 
-    // Listen to all tickets for this campaign
     const qTickets = query(
       collection(db, 'tickets'),
-      where('campaign_id', '==', campaign.id)
+      where('status', 'in', ['reserved', 'paid'])
     );
 
-    const unsubTickets = onSnapshot(qTickets, (snap) => {
-      const taken = new Set<number>();
-      let paidCount = 0;
+    const unsubTickets = onSnapshot(
+      qTickets,
+      (snap) => {
+        const taken = new Set<number>();
+        let paidCount = 0;
 
-      snap.docs.forEach((docSnap: any) => {
-        const data = docSnap.data();
-        if (data && typeof data.number === 'number') {
-          // Numbers with status 'paid' or 'reserved' are no longer available
-          if (data.status === 'paid' || data.status === 'reserved') {
-            taken.add(data.number);
-          }
-          if (data.status === 'paid') {
-            paidCount++;
-          }
-        }
-      });
-
-      setUnavailableNumbers(taken);
-      setPaidNumbersCount(paidCount);
-    });
-
-    // Also listen to orders as backup to ensure any pending/paid order numbers are strictly locked
-    const qOrders = query(
-      collection(db, 'orders'),
-      where('campaign_id', '==', campaign.id)
-    );
-
-    const unsubOrders = onSnapshot(qOrders, (snap) => {
-      setUnavailableNumbers(prev => {
-        const next = new Set(prev);
-        snap.docs.forEach((d: any) => {
-          const ord = d.data();
-          if (ord.status === 'paid' || ord.status === 'pending') {
-            if (Array.isArray(ord.selected_numbers)) {
-              ord.selected_numbers.forEach((n: number) => next.add(n));
+        snap.docs.forEach((docSnap) => {
+          const data = docSnap.data();
+          if (data && data.campaign_id === campaign.id && typeof data.number === 'number') {
+            if (data.status === 'paid' || data.status === 'reserved') {
+              taken.add(data.number);
+            }
+            if (data.status === 'paid') {
+              paidCount++;
             }
           }
         });
-        return next;
-      });
-    });
+
+        setUnavailableNumbers(taken);
+        setPaidNumbersCount(paidCount);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'tickets');
+      }
+    );
 
     return () => {
       unsubTickets();
-      unsubOrders();
     };
   }, [campaign?.id]);
 
@@ -198,17 +194,24 @@ export default function Home() {
     setBuyerCpf(formatCpf(e.target.value));
   };
 
-  // Real-time listener para atualizar o status do pedido ativo caso aprovado via webhook
+  // Real-time listener para atualizar o status do pedido ativo caso aprovado
   useEffect(() => {
     if (!checkoutOrder?.id) return;
-    const unsub = onSnapshot(doc(db, 'orders', checkoutOrder.id), (docSnap) => {
-      if (docSnap.exists()) {
-        const data = docSnap.data();
-        if (data.status === 'paid') {
-          setCheckoutOrder((prev) => (prev ? { ...prev, status: 'paid' } : null));
+    const path = `orders/${checkoutOrder.id}`;
+    const unsub = onSnapshot(
+      doc(db, 'orders', checkoutOrder.id),
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data();
+          if (data.status === 'paid') {
+            setCheckoutOrder((prev) => (prev ? { ...prev, status: 'paid' } : null));
+          }
         }
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.GET, path);
       }
-    });
+    );
     return () => unsub();
   }, [checkoutOrder?.id]);
 
@@ -374,23 +377,22 @@ export default function Home() {
         bulkMinExclusive
       );
 
-      // 1. Registra o pedido de forma segura no servidor (com cálculo autoritativo e verificação de conflito)
-      const orderRef = await addDoc(collection(db, 'orders'), {
-        campaign_id: campaign.id,
-        buyer_name: buyerName.trim(),
-        buyer_phone: buyerPhone,
-        buyer_cpf: cleanCpfDigits,
-        buyer_email: buyerEmail.trim(),
-        selected_numbers: selectedNumbers,
-        unit_price: finalPricing.unitPrice,
-        total_amount: finalPricing.total,
-        status: 'pending',
-        createdAt: serverTimestamp()
+      // 1. Registra pedido, reserva atômica dos números e dados privados no Firebase Firestore
+      const { orderId } = await createRaffleOrderAtomic({
+        campaignId: campaign.id,
+        buyerName: buyerName.trim(),
+        buyerPhone,
+        buyerCpf: cleanCpfDigits,
+        buyerEmail: buyerEmail.trim(),
+        selectedNumbers,
+        pricePerTicket,
+        bulkPricePerTicket,
+        bulkMinExclusive
       });
 
       // 2. Abre o Checkout Transparente Mercado Pago Bricks (Pix, Cartão de Crédito e Débito)
       setCheckoutOrder({
-        id: orderRef.id,
+        id: orderId,
         buyer_name: buyerName.trim(),
         buyer_phone: buyerPhone,
         buyer_cpf: cleanCpfDigits,
@@ -419,12 +421,12 @@ export default function Home() {
   }
 
   return (
-    <div className="max-w-md mx-auto p-4 pb-16 space-y-4">
+    <div className="w-full max-w-full lg:max-w-6xl mx-auto px-0 sm:px-4 md:px-6 sm:py-5 pb-12 sm:pb-16">
       {campaign ? (
-        <div className="space-y-4">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-0 sm:gap-5 lg:gap-6 items-start">
           {/* Hero do Prêmio Único: Show Completo do Grupo Part Negra */}
-          <div className="bg-neutral-900 border border-neutral-800 rounded-3xl overflow-hidden shadow-2xl relative">
-            <div className="relative aspect-square w-full overflow-hidden bg-neutral-950">
+          <div className="lg:col-span-5 lg:sticky lg:top-20 bg-neutral-900 border-b sm:border border-neutral-800 rounded-none sm:rounded-3xl overflow-hidden shadow-2xl relative">
+            <div className="relative aspect-square sm:aspect-[4/3] lg:aspect-square w-full overflow-hidden bg-neutral-950">
               <img
                 src={campaign.imageUrl || 'https://i.postimg.cc/PqCc2GLm/fundo.png'}
                 alt={campaign.title}
@@ -445,7 +447,7 @@ export default function Home() {
                 <button
                   type="button"
                   onClick={handleShareNativeOrModal}
-                  className="text-[11px] font-bold text-white bg-neutral-950/85 hover:bg-neutral-900 backdrop-blur-md border border-neutral-700/60 hover:border-emerald-500/50 px-3 py-1 rounded-full flex items-center gap-1.5 shadow-lg transition cursor-pointer active:scale-95"
+                  className="text-[11px] font-bold text-white bg-neutral-950/85 hover:bg-neutral-900 backdrop-blur-md border border-neutral-700/60 hover:border-emerald-500/50 px-3 py-1.5 rounded-full flex items-center gap-1.5 shadow-lg transition cursor-pointer active:scale-95"
                   title="Compartilhar esta rifa"
                 >
                   <Share2 className="w-3.5 h-3.5 text-emerald-400" />
@@ -454,7 +456,7 @@ export default function Home() {
               </div>
             </div>
 
-            <div className="px-5 pb-5 pt-3">
+            <div className="px-4 sm:px-5 pb-5 pt-3">
               {/* Botão Prêmio Exclusivo alinhado à esquerda acima da palavra SHOW (sem fundo externo) */}
               <div className="flex justify-start mb-2.5">
                 <div
@@ -599,18 +601,18 @@ export default function Home() {
           </div>
 
           {/* Seletor de Números: Automático ou Pessoalmente na Grade */}
-          <div className="bg-neutral-900 border border-neutral-800 rounded-3xl p-5 shadow-2xl space-y-4">
+          <div className="lg:col-span-7 bg-neutral-900 border-b sm:border border-neutral-800 rounded-none sm:rounded-3xl p-4 sm:p-6 shadow-2xl space-y-4">
             <div>
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-xs font-bold uppercase tracking-wider text-neutral-300 flex items-center gap-1.5">
                   <Sparkles className="w-4 h-4 text-emerald-400" />
                   Escolha seus Números
                 </h2>
-                <span className="text-[10px] text-emerald-400 font-mono font-semibold bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full">
+                <span className="text-xs text-emerald-400 font-mono font-semibold">
                   {remainingAvailable} de {totalTickets} disponíveis
                 </span>
               </div>
-              <p className="text-[11px] text-neutral-400 mt-1 leading-snug">
+              <p className="text-xs text-neutral-400 mt-1 leading-snug">
                 Selecione automaticamente pelos botões rápidos ou escolha pessoalmente na grade abaixo.
               </p>
             </div>
@@ -758,9 +760,9 @@ export default function Home() {
 
             {/* Formulário de Identificação */}
             {!isSoldOut && (
-              <form onSubmit={handleCheckout} className="space-y-3 pt-2">
+              <form onSubmit={handleCheckout} className="space-y-3.5 pt-2">
                 <div>
-                  <label className="text-[11px] text-neutral-400 font-semibold block mb-1">
+                  <label className="text-xs text-neutral-400 font-semibold block mb-1.5">
                     Seu Nome Completo
                   </label>
                   <input
@@ -769,43 +771,45 @@ export default function Home() {
                     placeholder="Nome e Sobrenome"
                     value={buyerName}
                     onChange={(e) => setBuyerName(e.target.value)}
-                    className="w-full bg-neutral-950 border border-neutral-800 rounded-2xl px-4 py-3 text-xs text-white placeholder-neutral-600 focus:outline-none focus:border-emerald-500 transition"
+                    className="w-full bg-neutral-950 border border-neutral-800 rounded-2xl px-4 py-3.5 text-base sm:text-sm text-white placeholder-neutral-600 focus:outline-none focus:border-emerald-500 transition"
                   />
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <div>
-                    <label className="text-[11px] text-neutral-400 font-semibold block mb-1">
+                    <label className="text-xs text-neutral-400 font-semibold block mb-1.5">
                       CPF do Titular
                     </label>
                     <input
                       type="text"
+                      inputMode="numeric"
                       required
                       placeholder="000.000.000-00"
                       value={buyerCpf}
                       onChange={handleCpfChange}
                       maxLength={14}
-                      className="w-full bg-neutral-950 border border-neutral-800 rounded-2xl px-4 py-3 text-xs text-white placeholder-neutral-600 focus:outline-none focus:border-emerald-500 font-mono transition"
+                      className="w-full bg-neutral-950 border border-neutral-800 rounded-2xl px-4 py-3.5 text-base sm:text-sm text-white placeholder-neutral-600 focus:outline-none focus:border-emerald-500 font-mono transition"
                     />
                   </div>
 
                   <div>
-                    <label className="text-[11px] text-neutral-400 font-semibold block mb-1">
+                    <label className="text-xs text-neutral-400 font-semibold block mb-1.5">
                       WhatsApp com DDD
                     </label>
                     <input
                       type="tel"
+                      inputMode="tel"
                       required
                       placeholder="(00) 00000-0000"
                       value={buyerPhone}
                       onChange={handlePhoneChange}
-                      className="w-full bg-neutral-950 border border-neutral-800 rounded-2xl px-4 py-3 text-xs text-white placeholder-neutral-600 focus:outline-none focus:border-emerald-500 font-mono transition"
+                      className="w-full bg-neutral-950 border border-neutral-800 rounded-2xl px-4 py-3.5 text-base sm:text-sm text-white placeholder-neutral-600 focus:outline-none focus:border-emerald-500 font-mono transition"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label className="text-[11px] text-neutral-400 font-semibold block mb-1">
+                  <label className="text-xs text-neutral-400 font-semibold block mb-1.5">
                     Seu E-mail (Para comprovante e pagamento)
                   </label>
                   <input
@@ -814,7 +818,7 @@ export default function Home() {
                     placeholder="exemplo@email.com"
                     value={buyerEmail}
                     onChange={(e) => setBuyerEmail(e.target.value)}
-                    className="w-full bg-neutral-950 border border-neutral-800 rounded-2xl px-4 py-3 text-xs text-white placeholder-neutral-600 focus:outline-none focus:border-emerald-500 transition"
+                    className="w-full bg-neutral-950 border border-neutral-800 rounded-2xl px-4 py-3.5 text-base sm:text-sm text-white placeholder-neutral-600 focus:outline-none focus:border-emerald-500 transition"
                   />
                 </div>
 
@@ -1000,12 +1004,12 @@ export default function Home() {
       {/* Modal Checkout Transparente Mercado Pago Bricks (Pix, Cartão de Crédito e Débito) */}
       {isCheckoutModalOpen && checkoutOrder && (
         <div
-          className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 z-50 overflow-y-auto"
+          className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 z-50 overflow-y-auto"
           role="dialog"
           aria-modal="true"
           aria-labelledby="mp-checkout-modal-title"
         >
-          <div className="bg-neutral-900 border border-neutral-800 rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden my-auto max-h-[92vh] flex flex-col">
+          <div className="bg-neutral-900 border-t sm:border border-neutral-800 rounded-t-3xl sm:rounded-3xl w-full sm:max-w-lg shadow-2xl overflow-hidden sm:my-auto max-h-[95dvh] sm:max-h-[92vh] flex flex-col">
             {/* Modal Header */}
             <div className="px-5 py-4 bg-neutral-950/90 border-b border-neutral-800 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2.5">

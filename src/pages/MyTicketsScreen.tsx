@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { collection, query, where, getDocs } from 'firebase/firestore';
-import { db, markOrderAsPaid } from '../services/firebaseConfig';
+import { fetchOrdersByPhone, markOrderAsPaid } from '../services/firebaseConfig';
 import { Search, Phone, Ticket, ArrowLeft, Loader2, ExternalLink, Calendar, CheckCircle2, MessageCircle, ShieldCheck, Copy, Check, RefreshCw, Clock, FileDown } from 'lucide-react';
 import { formatPhone, formatTicketNumber, formatCurrency, cleanPhone, calculateTicketPricing, generateWhatsAppTicketMessage, generateWhatsAppLink } from '../utils/raffle';
 import { downloadReceiptPdf } from '../utils/pdfReceipt';
@@ -31,13 +30,8 @@ export default function MyTicketsScreen() {
     setSearched(true);
 
     try {
-      // 1. Query all orders for this phone (both paid and pending)
-      const q = query(
-        collection(db, 'orders'),
-        where('buyer_phone', '==', phone)
-      );
-      const snap = await getDocs(q);
-      let docs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      // 1. Fetch buyer orders securely via SHA-256 hash-partitioned phone_lookups index
+      let docs = await fetchOrdersByPhone(phone);
 
       // 2. Identify pending orders that have Mercado Pago payment IDs
       const pendingToCheck = docs.filter(
@@ -73,8 +67,7 @@ export default function MyTicketsScreen() {
               );
 
               // Re-fetch after marking as paid
-              const freshSnap = await getDocs(q);
-              docs = freshSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+              docs = await fetchOrdersByPhone(phone);
             }
           }
         } catch (syncErr) {
@@ -137,9 +130,9 @@ export default function MyTicketsScreen() {
   const pendingOrders = orders.filter(o => o.status === 'pending');
 
   return (
-    <div className="max-w-md mx-auto p-4 pb-12">
+    <div className="w-full max-w-full sm:max-w-xl mx-auto px-0 sm:px-4 sm:py-5 pb-12">
       {/* Header */}
-      <div className="flex items-center justify-between mb-5">
+      <div className="flex items-center justify-between px-4 sm:px-0 py-3 sm:py-0 sm:mb-4">
         <Link
           className="text-xs text-neutral-400 hover:text-white flex items-center gap-1.5 transition"
           to="/"
@@ -147,14 +140,14 @@ export default function MyTicketsScreen() {
           <ArrowLeft className="w-4 h-4" /> Voltar ao Início
         </Link>
         <span className="text-xs font-bold text-neutral-500 font-mono">
-          Rifas GPN
+          Rifashowgpn
         </span>
       </div>
 
       {/* Search Box */}
-      <div className="bg-neutral-900 border border-neutral-800 rounded-3xl p-5 mb-5 shadow-2xl space-y-4">
+      <div className="bg-neutral-900 border-y sm:border border-neutral-800 rounded-none sm:rounded-3xl p-4 sm:p-6 mb-4 sm:mb-5 shadow-2xl space-y-4">
         <div>
-          <h1 className="text-base font-black text-white">Consultar Meus Bilhetes</h1>
+          <h1 className="text-base sm:text-lg font-black text-white">Consultar Meus Bilhetes</h1>
           <p className="text-xs text-neutral-400 mt-1">
             Digite o WhatsApp cadastrado na compra para consultar seus números da sorte e verificar pagamentos Pix
           </p>
@@ -164,13 +157,14 @@ export default function MyTicketsScreen() {
           <div className="relative">
             <input
               type="tel"
+              inputMode="tel"
               required
               placeholder="(00) 00000-0000"
               value={phone}
               onChange={handlePhoneChange}
-              className="w-full bg-neutral-950 border border-neutral-800 rounded-2xl py-3.5 px-4 pl-10 text-xs text-white focus:outline-none focus:border-emerald-500 font-mono transition"
+              className="w-full bg-neutral-950 border border-neutral-800 rounded-2xl py-3.5 px-4 pl-10 text-base sm:text-sm text-white focus:outline-none focus:border-emerald-500 font-mono transition"
             />
-            <Phone className="w-4 h-4 text-neutral-500 absolute left-3.5 top-3.5" />
+            <Phone className="w-4 h-4 text-neutral-500 absolute left-3.5 top-4 sm:top-3.5" />
           </div>
 
           <button

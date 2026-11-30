@@ -1,47 +1,334 @@
 rules_version = '2';
+
 service cloud.firestore {
   match /databases/{database}/documents {
-
-    function hasRequiredFields(fields) {
-      return request.resource.data.keys().hasAll(fields);
+    // Pillar 0: Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
     }
 
-    function isValidInitialOrder() {
-      return request.resource.data.status == 'pending'
-        && request.resource.data.total_amount is number
-        && request.resource.data.total_amount > 0
-        && request.resource.data.selected_numbers is list
-        && request.resource.data.selected_numbers.size() > 0
-        && request.resource.data.buyer_phone is string
-        && request.resource.data.buyer_name is string
-        && request.resource.data.buyer_name.size() >= 3;
+    // =========================================================================
+    // Global Hardened Primitives
+    // =========================================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidPhoneHash(hash) {
+      return hash is string && hash.size() == 64 && hash.matches('^[a-f0-9]{64}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'onegretedesign@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // =========================================================================
+    // Validation Blueprints (Pillar 2 - Anti-Update-Gap)
+    // =========================================================================
+    function isValidCampaign(data) {
+      return data.keys().hasAll([
+          'title', 'description', 'price_per_ticket', 'bulk_price_per_ticket',
+          'bulk_min_exclusive', 'total_tickets', 'imageUrl', 'status',
+          'featured', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'description', 'price_per_ticket', 'bulk_price_per_ticket',
+          'bulk_min_exclusive', 'total_tickets', 'imageUrl', 'status',
+          'featured', 'createdAt', 'updatedAt'
+        ]) &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 140 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 600 &&
+        data.price_per_ticket is number && data.price_per_ticket > 0 && data.price_per_ticket <= 10000 &&
+        data.bulk_price_per_ticket is number && data.bulk_price_per_ticket > 0 && data.bulk_price_per_ticket <= 10000 &&
+        data.bulk_min_exclusive is int && data.bulk_min_exclusive >= 1 && data.bulk_min_exclusive <= 500 &&
+        data.total_tickets is int && data.total_tickets >= 10 && data.total_tickets <= 10000 &&
+        data.imageUrl is string && data.imageUrl.size() >= 1 && data.imageUrl.size() <= 500 &&
+        data.status in ['active', 'paused', 'finished'] &&
+        data.featured is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTicket(data) {
+      return data.keys().hasAll(['campaign_id', 'number', 'status', 'order_id', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['campaign_id', 'number', 'status', 'order_id', 'createdAt', 'updatedAt']) &&
+        isValidId(data.campaign_id) &&
+        data.number is int && data.number >= 1 && data.number <= 10000 &&
+        data.status in ['reserved', 'paid'] &&
+        isValidId(data.order_id) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+          'campaign_id', 'buyer_display_name', 'phone_hash', 'phone_last4',
+          'selected_numbers', 'unit_price', 'total_amount', 'status',
+          'paymentId', 'mp_status', 'mp_status_detail', 'payment_method_id',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'campaign_id', 'buyer_display_name', 'phone_hash', 'phone_last4',
+          'selected_numbers', 'unit_price', 'total_amount', 'status',
+          'paymentId', 'mp_status', 'mp_status_detail', 'payment_method_id',
+          'createdAt', 'updatedAt', 'paidAt'
+        ]) &&
+        isValidId(data.campaign_id) &&
+        data.buyer_display_name is string && data.buyer_display_name.size() >= 2 && data.buyer_display_name.size() <= 80 &&
+        isValidPhoneHash(data.phone_hash) &&
+        data.phone_last4 is string && data.phone_last4.size() == 4 && data.phone_last4.matches('^[0-9]{4}$') &&
+        data.selected_numbers is list &&
+        data.selected_numbers.size() >= 1 && data.selected_numbers.size() <= 100 &&
+        data.selected_numbers[0] is int &&
+        data.unit_price is number && data.unit_price >= 1 && data.unit_price <= 10000 &&
+        data.total_amount is number && data.total_amount >= (data.selected_numbers.size() * data.unit_price) && data.total_amount <= 1000000 &&
+        data.status in ['pending', 'paid', 'rejected', 'expired'] &&
+        data.paymentId is string && data.paymentId.size() <= 64 &&
+        data.mp_status is string && data.mp_status.size() <= 40 &&
+        data.mp_status_detail is string && data.mp_status_detail.size() <= 80 &&
+        data.payment_method_id is string && data.payment_method_id.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        (!('paidAt' in data) || data.paidAt is timestamp);
+    }
+
+    function isValidOrderPii(data, orderId) {
+      return data.keys().hasAll(['order_id', 'buyer_name', 'buyer_phone', 'buyer_cpf', 'buyer_email', 'createdAt']) &&
+        data.keys().hasOnly(['order_id', 'buyer_name', 'buyer_phone', 'buyer_cpf', 'buyer_email', 'createdAt']) &&
+        data.order_id == orderId &&
+        data.buyer_name is string && data.buyer_name.size() >= 2 && data.buyer_name.size() <= 120 &&
+        data.buyer_phone is string && data.buyer_phone.size() >= 10 && data.buyer_phone.size() <= 25 &&
+        data.buyer_cpf is string && data.buyer_cpf.size() >= 11 && data.buyer_cpf.size() <= 14 &&
+        data.buyer_email is string && data.buyer_email.size() >= 5 && data.buyer_email.size() <= 160 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPhoneLookupEntry(data, phoneHash, orderId) {
+      return data.keys().hasAll(['order_id', 'phone_hash', 'createdAt']) &&
+        data.keys().hasOnly(['order_id', 'phone_hash', 'createdAt']) &&
+        data.order_id == orderId &&
+        data.phone_hash == phoneHash &&
+        isValidId(data.order_id) &&
+        isValidPhoneHash(data.phone_hash) &&
+        data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection: /admins/{uid}
+    // =========================================================================
+    match /admins/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // =========================================================================
+    // Collection: /campaigns/{campaignId} (Public Non-PII Raffle Catalog)
+    // =========================================================================
     match /campaigns/{campaignId} {
-      allow read: if true;
-      allow write: if false; // Gerenciado apenas via Admin SDK
+      allow get: if isValidId(campaignId);
+      allow list: if isAdmin() || resource.data.status in ['active', 'paused', 'finished'];
+
+      allow create: if isValidId(campaignId) &&
+        isValidCampaign(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isValidId(campaignId) &&
+        isValidCampaign(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'description', 'price_per_ticket', 'bulk_price_per_ticket',
+          'bulk_min_exclusive', 'total_tickets', 'imageUrl', 'status',
+          'featured', 'updatedAt'
+        ]) &&
+        isAdmin();
+
+      allow delete: if isValidId(campaignId) && isAdmin();
     }
 
+    // =========================================================================
+    // Collection: /tickets/{ticketId} (Public Non-PII Occupancy Grid)
+    // =========================================================================
     match /tickets/{ticketId} {
-      allow read: if true;
-      allow write: if false; // Reserva/Baixa exclusivas do backend
+      allow get: if isValidId(ticketId);
+      allow list: if isAdmin() || resource.data.status in ['reserved', 'paid'];
+
+      // Atomic creation: ticket MUST belong to an existing campaign and match its parent order's selected_numbers
+      allow create: if isValidId(ticketId) &&
+        isValidTicket(incoming()) &&
+        ticketId == (incoming().campaign_id + '_' + string(incoming().number)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            incoming().status == 'reserved' &&
+            exists(/databases/$(database)/documents/campaigns/$(incoming().campaign_id)) &&
+            existsAfter(/databases/$(database)/documents/orders/$(incoming().order_id)) &&
+            incoming().number in getAfter(/databases/$(database)/documents/orders/$(incoming().order_id)).data.selected_numbers
+          )
+        );
+
+      // Action-Based Update with Terminal State Lock
+      allow update: if isValidId(ticketId) &&
+        isValidTicket(incoming()) &&
+        incoming().campaign_id == existing().campaign_id &&
+        incoming().number == existing().number &&
+        incoming().order_id == existing().order_id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          (
+            existing().status == 'reserved' &&
+            incoming().status == 'paid' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+            getAfter(/databases/$(database)/documents/orders/$(existing().order_id)).data.status == 'paid'
+          )
+        );
+
+      allow delete: if isValidId(ticketId) && isAdmin();
     }
 
+    // =========================================================================
+    // Collection: /orders/{orderId} (Non-PII Order Summary)
+    // =========================================================================
     match /orders/{orderId} {
-      allow get: if true;
-      allow list: if request.query.limit <= 50;
-      allow create: if hasRequiredFields([
-          'campaign_id', 
-          'buyer_name', 
-          'buyer_phone', 
-          'selected_numbers', 
-          'total_amount', 
-          'status', 
-          'createdAt'
-        ])
-        && isValidInitialOrder()
-        && !('paidAt' in request.resource.data);
-      allow update, delete: if false; // O cliente NUNCA altera status para pago
+      // Single order retrieval by unguessable orderId (contains zero PII)
+      allow get: if isValidId(orderId);
+      // Global list strictly restricted to Admin only (blocks scraping)
+      allow list: if isAdmin();
+
+      allow create: if isValidId(orderId) &&
+        isValidOrder(incoming()) &&
+        incoming().status == 'pending' &&
+        incoming().paymentId == '' &&
+        incoming().mp_status == '' &&
+        incoming().mp_status_detail == '' &&
+        incoming().payment_method_id == '' &&
+        !('paidAt' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/campaigns/$(incoming().campaign_id)) &&
+        existsAfter(/databases/$(database)/documents/orders/$(orderId)/private/pii);
+
+      // Action-Based Update with Immutable Core Fields & Terminal State Lock
+      allow update: if isValidId(orderId) &&
+        isValidOrder(incoming()) &&
+        incoming().campaign_id == existing().campaign_id &&
+        incoming().buyer_display_name == existing().buyer_display_name &&
+        incoming().phone_hash == existing().phone_hash &&
+        incoming().phone_last4 == existing().phone_last4 &&
+        incoming().selected_numbers == existing().selected_numbers &&
+        incoming().unit_price == existing().unit_price &&
+        incoming().total_amount == existing().total_amount &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Tier 1: Admin override
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'paymentId', 'mp_status', 'mp_status_detail',
+              'payment_method_id', 'paidAt', 'updatedAt'
+            ])
+          ) ||
+          // Tier 2 Action A: Attach Mercado Pago payment ID while still pending
+          (
+            existing().status == 'pending' &&
+            incoming().status == 'pending' &&
+            !('paidAt' in incoming()) &&
+            incoming().paymentId.size() >= 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'paymentId', 'mp_status', 'mp_status_detail', 'payment_method_id', 'updatedAt'
+            ])
+          ) ||
+          // Tier 2 Action B: Mark pending order as paid once Mercado Pago approves payment
+          (
+            existing().status == 'pending' &&
+            incoming().status == 'paid' &&
+            incoming().paymentId.size() >= 1 &&
+            incoming().mp_status == 'approved' &&
+            ('paidAt' in incoming()) &&
+            incoming().paidAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'paymentId', 'mp_status', 'mp_status_detail',
+              'payment_method_id', 'paidAt', 'updatedAt'
+            ])
+          ) ||
+          // Tier 2 Action C: Mark pending order as rejected
+          (
+            existing().status == 'pending' &&
+            incoming().status == 'rejected' &&
+            !('paidAt' in incoming()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'paymentId', 'mp_status', 'mp_status_detail',
+              'payment_method_id', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(orderId) && isAdmin();
+
+      // =======================================================================
+      // Subcollection: /orders/{orderId}/private/{docId} (Strict PII Vault)
+      // =======================================================================
+      match /private/{docId} {
+        allow get: if isValidId(orderId) && docId == 'pii' && isAdmin();
+        allow list: if isAdmin();
+
+        allow create: if isValidId(orderId) &&
+          docId == 'pii' &&
+          isValidOrderPii(incoming(), orderId) &&
+          incoming().createdAt == request.time &&
+          existsAfter(/databases/$(database)/documents/orders/$(orderId));
+
+        allow update: if false;
+        allow delete: if isValidId(orderId) && docId == 'pii' && isAdmin();
+      }
+    }
+
+    // =========================================================================
+    // Collection: /phone_lookups/{phoneHash}/entries/{orderId}
+    // Hash-partitioned lookup for "Meus Bilhetes" (zero PII, zero global list)
+    // =========================================================================
+    match /phone_lookups/{phoneHash}/entries/{orderId} {
+      allow get: if isValidPhoneHash(phoneHash) && isValidId(orderId);
+      allow list: if isValidPhoneHash(phoneHash) && resource.data.phone_hash == phoneHash;
+
+      allow create: if isValidPhoneHash(phoneHash) &&
+        isValidId(orderId) &&
+        isValidPhoneLookupEntry(incoming(), phoneHash, orderId) &&
+        incoming().createdAt == request.time &&
+        existsAfter(/databases/$(database)/documents/orders/$(orderId));
+
+      allow update: if false;
+      allow delete: if isValidPhoneHash(phoneHash) && isValidId(orderId) && isAdmin();
     }
   }
 }

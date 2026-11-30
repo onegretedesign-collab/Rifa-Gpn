@@ -16,9 +16,9 @@
     "moduleDetection": "force",
     "allowJs": true,
     "jsx": "react-jsx",
+    "resolveJsonModule": true,
     "paths": {
-      "@/*": ["./*"],
-      "firebase/firestore": ["./src/services/firebaseConfig.ts"]
+      "@/*": ["./*"]
     },
     "allowImportingTsExtensions": true,
     "noEmit": true

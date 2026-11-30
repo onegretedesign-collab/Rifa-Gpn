@@ -1,0 +1,356 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized administrator registry entry used for Firestore RBAC verification.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160,
+          "description": "Verified Google account email of the administrator."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "description": "Strict admin role identifier."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin access was granted."
+        }
+      },
+      "required": ["email", "role", "createdAt"]
+    },
+    "Campaign": {
+      "title": "Campaign",
+      "description": "Public raffle campaign configuration with tiered ticket pricing and total ticket pool.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 140,
+          "description": "Display title of the raffle campaign."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600,
+          "description": "Public description of the raffle prize and rules."
+        },
+        "price_per_ticket": {
+          "type": "number",
+          "description": "Standard price per ticket for 1 to 5 tickets (R$ 30,00)."
+        },
+        "bulk_price_per_ticket": {
+          "type": "number",
+          "description": "Promotional price per ticket when buying more than 5 tickets (R$ 20,00)."
+        },
+        "bulk_min_exclusive": {
+          "type": "integer",
+          "description": "Exclusive minimum threshold for promotional pricing (5 means 6+)."
+        },
+        "total_tickets": {
+          "type": "integer",
+          "description": "Total number of raffle tickets available (1000)."
+        },
+        "imageUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Public image URL for the campaign banner."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "paused", "finished"],
+          "description": "Lifecycle status of the campaign."
+        },
+        "featured": {
+          "type": "boolean",
+          "description": "Whether this campaign is highlighted on the home page."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "title",
+        "description",
+        "price_per_ticket",
+        "bulk_price_per_ticket",
+        "bulk_min_exclusive",
+        "total_tickets",
+        "imageUrl",
+        "status",
+        "featured",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Ticket": {
+      "title": "Ticket",
+      "description": "Public, non-PII reservation/purchase record for a single raffle number. Document ID is {campaign_id}_{number} to guarantee atomic uniqueness.",
+      "type": "object",
+      "properties": {
+        "campaign_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent campaign document ID."
+        },
+        "number": {
+          "type": "integer",
+          "description": "Raffle ticket number from 1 to total_tickets."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["reserved", "paid"],
+          "description": "Current occupancy state of the ticket."
+        },
+        "order_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Associated order document ID."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "campaign_id",
+        "number",
+        "status",
+        "order_id",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Non-PII raffle order summary linked to Mercado Pago payment state. Full buyer PII is isolated in orders/{orderId}/private/pii.",
+      "type": "object",
+      "properties": {
+        "campaign_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent campaign document ID."
+        },
+        "buyer_display_name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Masked short buyer display name (first name + last initial)."
+        },
+        "phone_hash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "SHA-256 hex digest of normalized buyer phone digits."
+        },
+        "phone_last4": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 4,
+          "pattern": "^[0-9]{4}$",
+          "description": "Last 4 digits of buyer phone for visual confirmation only."
+        },
+        "selected_numbers": {
+          "type": "array",
+          "description": "Bounded list of selected raffle numbers (1 to 100 integers)."
+        },
+        "unit_price": {
+          "type": "number",
+          "description": "Applied unit price per number (30 or 20)."
+        },
+        "total_amount": {
+          "type": "number",
+          "description": "Total order value in BRL."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "paid", "rejected", "expired"],
+          "description": "Order payment lifecycle status."
+        },
+        "paymentId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Mercado Pago payment identifier."
+        },
+        "mp_status": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Latest Mercado Pago payment status."
+        },
+        "mp_status_detail": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Latest Mercado Pago status detail code."
+        },
+        "payment_method_id": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Mercado Pago payment method (pix, master, visa, etc.)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        },
+        "paidAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when payment was approved."
+        }
+      },
+      "required": [
+        "campaign_id",
+        "buyer_display_name",
+        "phone_hash",
+        "phone_last4",
+        "selected_numbers",
+        "unit_price",
+        "total_amount",
+        "status",
+        "paymentId",
+        "mp_status",
+        "mp_status_detail",
+        "payment_method_id",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OrderPii": {
+      "title": "OrderPii",
+      "description": "Strictly isolated personally identifiable buyer details readable only by verified administrators.",
+      "type": "object",
+      "properties": {
+        "order_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent order document ID."
+        },
+        "buyer_name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Buyer full legal name."
+        },
+        "buyer_phone": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 25,
+          "description": "Buyer WhatsApp phone number."
+        },
+        "buyer_cpf": {
+          "type": "string",
+          "minLength": 11,
+          "maxLength": 14,
+          "description": "Buyer Brazilian CPF identifier."
+        },
+        "buyer_email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 160,
+          "description": "Buyer email address."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "order_id",
+        "buyer_name",
+        "buyer_phone",
+        "buyer_cpf",
+        "buyer_email",
+        "createdAt"
+      ]
+    },
+    "PhoneLookupEntry": {
+      "title": "PhoneLookupEntry",
+      "description": "Hash-keyed index entry allowing a buyer to retrieve their own non-PII order IDs by SHA-256 phone hash without exposing global order listing.",
+      "type": "object",
+      "properties": {
+        "order_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Referenced order document ID."
+        },
+        "phone_hash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "SHA-256 hex digest matching parent phoneHash path segment."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["order_id", "phone_hash", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Trusted administrator UID registry."
+    },
+    "/campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/Campaign" },
+      "description": "Raffle campaigns catalog."
+    },
+    "/tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/Ticket" },
+      "description": "Non-PII raffle ticket occupancy records keyed by {campaign_id}_{number}."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Non-PII raffle order records linked to Mercado Pago payment status."
+    },
+    "/orders/{orderId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/OrderPii" },
+      "description": "Admin-only isolated buyer PII subcollection (docId == 'pii')."
+    },
+    "/phone_lookups/{phoneHash}/entries/{orderId}": {
+      "schema": { "$ref": "#/entities/PhoneLookupEntry" },
+      "description": "SHA-256 phone hash lookup index for 'Meus Bilhetes' without global order listing."
+    }
+  }
+}

@@ -83,15 +83,15 @@ export default function TicketGrid({
   }, [searchQuery, activeRange, totalTickets, rangeTabs]);
 
   return (
-    <div className="bg-neutral-900 border border-neutral-800 rounded-3xl p-4 sm:p-6 shadow-2xl space-y-4">
+    <div className="bg-neutral-950/70 border border-neutral-800 rounded-2xl p-3 sm:p-5 space-y-3.5">
       {/* Top Header with Live Real-time Indicator */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-neutral-800">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 border-b border-neutral-800">
         <div>
-          <div className="flex items-center gap-2">
-            <h3 className="text-base sm:text-lg font-black text-white">
-              Grade Oficial de Números (1 a {totalTickets})
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm sm:text-base font-black text-white">
+              Grade Oficial (1 a {totalTickets})
             </h3>
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
               Tempo Real
             </span>
@@ -99,55 +99,56 @@ export default function TicketGrid({
         </div>
 
         {/* Search within grid */}
-        <div className="relative w-full sm:w-48">
+        <div className="relative w-full sm:w-52">
           <input
             type="text"
+            inputMode="numeric"
             placeholder="Buscar número (ex: 042)..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value.replace(/\D/g, ''))}
-            className="w-full bg-neutral-950 border border-neutral-800 rounded-2xl py-2 pl-9 pr-3 text-xs text-white placeholder-neutral-500 font-mono focus:outline-none focus:border-emerald-500 transition"
+            className="w-full bg-neutral-900 border border-neutral-800 rounded-xl py-2.5 pl-9 pr-3 text-base sm:text-xs text-white placeholder-neutral-500 font-mono focus:outline-none focus:border-emerald-500 transition"
           />
-          <Search className="w-4 h-4 text-neutral-500 absolute left-3 top-2.5" />
+          <Search className="w-4 h-4 text-neutral-500 absolute left-3 top-3 sm:top-2.5" />
         </div>
       </div>
 
-      {/* Live Counter Badges: Disponíveis, Vendidos, Escolhidos */}
-      <div className="grid grid-cols-3 gap-1 sm:gap-1.5">
+      {/* Live Counter Summary: Disponíveis, Vendidos, Escolhidos */}
+      <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
         {/* Disponíveis */}
-        <div className="px-1.5 py-1.5 rounded-xl bg-neutral-950 border border-neutral-800 flex items-center justify-between gap-0.5 sm:gap-1 shadow-sm">
-          <div className="flex items-center gap-1 min-w-0">
-            <span className="w-1.5 h-1.5 rounded-full bg-neutral-500 shrink-0" />
-            <span className="text-neutral-400 font-semibold text-[7.5px] sm:text-[8.5px] tracking-tight whitespace-nowrap">
+        <div className="px-2.5 py-2 rounded-xl bg-neutral-900 border border-neutral-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="w-2 h-2 rounded-full bg-neutral-500 shrink-0" />
+            <span className="text-neutral-400 font-semibold text-[10px] sm:text-xs truncate">
               Disponíveis
             </span>
           </div>
-          <span className="font-mono font-bold text-emerald-400 text-[9.5px] sm:text-[10.5px] shrink-0">
+          <span className="font-mono font-bold text-emerald-400 text-xs sm:text-sm shrink-0">
             {availableCount}
           </span>
         </div>
 
         {/* Vendidos */}
-        <div className="px-1.5 py-1.5 rounded-xl bg-red-950/20 border border-red-500/30 flex items-center justify-between gap-0.5 sm:gap-1 shadow-sm">
-          <div className="flex items-center gap-1 min-w-0">
-            <span className="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0" />
-            <span className="text-red-300 font-semibold text-[7.5px] sm:text-[8.5px] tracking-tight whitespace-nowrap">
+        <div className="px-2.5 py-2 rounded-xl bg-red-950/20 border border-red-500/30 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="w-2 h-2 rounded-full bg-red-500 shrink-0" />
+            <span className="text-red-300 font-semibold text-[10px] sm:text-xs truncate">
               Vendidos
             </span>
           </div>
-          <span className="font-mono font-bold text-red-400 text-[9.5px] sm:text-[10.5px] shrink-0">
+          <span className="font-mono font-bold text-red-400 text-xs sm:text-sm shrink-0">
             {soldCount}
           </span>
         </div>
 
         {/* Escolhidos */}
-        <div className="px-1.5 py-1.5 rounded-xl bg-emerald-950/20 border border-emerald-500/30 flex items-center justify-between gap-0.5 sm:gap-1 shadow-sm">
-          <div className="flex items-center gap-1 min-w-0">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
-            <span className="text-emerald-300 font-semibold text-[7.5px] sm:text-[8.5px] tracking-tight whitespace-nowrap">
+        <div className="px-2.5 py-2 rounded-xl bg-emerald-950/20 border border-emerald-500/30 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+            <span className="text-emerald-300 font-semibold text-[10px] sm:text-xs truncate">
               Escolhidos
             </span>
           </div>
-          <span className="font-mono font-bold text-emerald-400 text-[9.5px] sm:text-[10.5px] shrink-0">
+          <span className="font-mono font-bold text-emerald-400 text-xs sm:text-sm shrink-0">
             {selectedNumbers.length}
           </span>
         </div>
@@ -158,10 +159,10 @@ export default function TicketGrid({
         <button
           type="button"
           onClick={() => { setActiveRange('all'); setSearchQuery(''); }}
-          className={`px-3 py-1.5 rounded-xl transition cursor-pointer font-bold shrink-0 whitespace-nowrap ${
+          className={`px-3 py-2 rounded-xl transition cursor-pointer font-bold shrink-0 whitespace-nowrap ${
             activeRange === 'all' && searchQuery === ''
               ? 'bg-emerald-500 text-neutral-950 shadow-md shadow-emerald-500/20'
-              : 'bg-neutral-950 text-neutral-400 hover:text-white border border-neutral-800'
+              : 'bg-neutral-900 text-neutral-400 hover:text-white border border-neutral-800'
           }`}
         >
           Todos ({totalTickets})
@@ -171,10 +172,10 @@ export default function TicketGrid({
             key={tab.id}
             type="button"
             onClick={() => { setActiveRange(tab.id); setSearchQuery(''); }}
-            className={`px-3 py-1.5 rounded-xl transition cursor-pointer font-bold shrink-0 whitespace-nowrap ${
+            className={`px-3 py-2 rounded-xl transition cursor-pointer font-bold shrink-0 whitespace-nowrap ${
               activeRange === tab.id && searchQuery === ''
                 ? 'bg-emerald-500 text-neutral-950 shadow-md shadow-emerald-500/20'
-                : 'bg-neutral-950 text-neutral-400 hover:text-white border border-neutral-800'
+                : 'bg-neutral-900 text-neutral-400 hover:text-white border border-neutral-800'
             }`}
           >
             {tab.label}
@@ -182,8 +183,8 @@ export default function TicketGrid({
         ))}
       </div>
 
-      {/* Numbers Grid in Standard Compact Layout */}
-      <div className="grid grid-cols-5 sm:grid-cols-10 gap-1.5 max-h-72 overflow-y-auto pr-1 select-none">
+      {/* Numbers Grid in Responsive Layout */}
+      <div className="grid grid-cols-5 sm:grid-cols-8 md:grid-cols-10 gap-1.5 max-h-80 overflow-y-auto pr-1 select-none">
         {displayedTickets.map((num) => {
           const isTaken = effectiveUnavailable.has(num);
           const isSelected = selectedSet.has(num);
@@ -194,7 +195,7 @@ export default function TicketGrid({
               type="button"
               disabled={isTaken}
               onClick={() => onToggleNumber(num)}
-              className={`py-2 px-0.5 text-center font-mono text-[11px] font-bold rounded-xl flex items-center justify-center relative cursor-pointer transition-all ${
+              className={`min-h-[40px] py-2 px-1 text-center font-mono text-xs font-bold rounded-xl flex items-center justify-center relative cursor-pointer transition-all ${
                 isTaken
                   ? 'bg-red-950/40 text-red-400 line-through cursor-not-allowed border border-red-500/30 opacity-75'
                   : isSelected

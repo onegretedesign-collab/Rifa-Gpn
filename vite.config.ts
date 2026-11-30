@@ -9,7 +9,6 @@ export default defineConfig(() => {
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
-        'firebase/firestore': path.resolve(__dirname, './src/services/firebaseConfig.ts'),
       },
     },
     server: {

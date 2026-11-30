@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { doc, getDoc } from 'firebase/firestore';
-import { db } from '../services/firebaseConfig';
+import { db, handleFirestoreError, OperationType, normalizeTimestamp } from '../services/firebaseConfig';
 import { CheckCircle2, Ticket, Printer, Share2, ArrowLeft, Loader2, Calendar, Phone, User, DollarSign, ShieldCheck, MessageCircle, Copy, Check, Radio, CreditCard, Mail, FileDown } from 'lucide-react';
 import { formatCurrency, formatTicketNumber, generateWhatsAppTicketMessage, generateWhatsAppLink, formatCpf, calculateTicketPricing } from '../utils/raffle';
 import { downloadReceiptPdf } from '../utils/pdfReceipt';
@@ -19,11 +19,23 @@ export default function ReceiptScreen() {
 
   useEffect(() => {
     async function loadReceipt() {
-      if (!orderId) return;
+      if (!orderId) {
+        setLoading(false);
+        return;
+      }
+      const path = `orders/${orderId}`;
       try {
         const snap = await getDoc(doc(db, 'orders', orderId));
         if (snap.exists()) {
-          setOrder({ id: snap.id, ...snap.data() });
+          const data = snap.data();
+          setOrder({
+            id: snap.id,
+            ...data,
+            buyer_name: data.buyer_name || data.buyer_display_name || 'Participante',
+            buyer_phone: data.buyer_phone || (data.phone_last4 ? `••••-${data.phone_last4}` : ''),
+            createdAt: normalizeTimestamp(data.createdAt),
+            paidAt: normalizeTimestamp(data.paidAt)
+          });
           try {
             confetti({
               particleCount: 50,
@@ -35,7 +47,7 @@ export default function ReceiptScreen() {
           }
         }
       } catch (err) {
-        console.error('Error fetching receipt:', err);
+        handleFirestoreError(err, OperationType.GET, path);
       } finally {
         setLoading(false);
       }
@@ -116,7 +128,7 @@ export default function ReceiptScreen() {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
+      <div className="min-h-[calc(100dvh-3.5rem)] w-full flex items-center justify-center">
         <Loader2 className="w-8 h-8 animate-spin text-emerald-500" />
       </div>
     );
@@ -124,10 +136,10 @@ export default function ReceiptScreen() {
 
   if (!order) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center p-6 text-center">
-        <div className="bg-neutral-900 border border-neutral-800 rounded-3xl p-8 max-w-sm">
+      <div className="min-h-[calc(100dvh-3.5rem)] w-full flex flex-col items-center justify-center p-4 sm:p-6 text-center">
+        <div className="bg-neutral-900 border border-neutral-800 rounded-2xl sm:rounded-3xl p-6 sm:p-8 w-full max-w-sm">
           <p className="text-sm text-neutral-400 mb-4">Pedido não encontrado ou expirado.</p>
-          <Link to="/" className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-500 text-neutral-950 font-bold rounded-xl text-xs">
+          <Link to="/" className="inline-flex items-center gap-2 px-4 py-2.5 bg-emerald-500 text-neutral-950 font-bold rounded-xl text-xs">
             <ArrowLeft className="w-4 h-4" /> Voltar ao Início
           </Link>
         </div>
@@ -146,9 +158,9 @@ export default function ReceiptScreen() {
     : new Date().toLocaleDateString('pt-BR');
 
   return (
-    <div className="min-h-screen p-4 pb-12 flex flex-col items-center print:bg-white print:p-0 print:text-black">
+    <div className="min-h-[calc(100dvh-3.5rem)] w-full px-0 sm:px-4 sm:py-5 pb-12 flex flex-col items-center print:bg-white print:p-0 print:text-black">
       {/* Action buttons (hidden on print) */}
-      <div className="w-full max-w-md flex items-center justify-between mb-4 print:hidden">
+      <div className="w-full max-w-full sm:max-w-lg px-4 sm:px-0 py-3 sm:py-0 flex items-center justify-between sm:mb-4 print:hidden">
         <Link
           className="text-xs text-neutral-400 hover:text-white flex items-center gap-1.5 transition"
           to="/"
@@ -189,7 +201,7 @@ export default function ReceiptScreen() {
       </div>
 
       {/* Official Receipt Card */}
-      <div className="w-full max-w-md bg-neutral-900 border border-neutral-800 rounded-3xl overflow-hidden shadow-2xl print:border-neutral-300 print:bg-white print:text-black print:shadow-none space-y-0">
+      <div className="w-full max-w-full sm:max-w-lg bg-neutral-900 border-y sm:border border-neutral-800 rounded-none sm:rounded-3xl overflow-hidden shadow-2xl print:border-neutral-300 print:bg-white print:text-black print:shadow-none space-y-0">
         {/* Card Header */}
         <div className="p-6 text-center border-b border-neutral-800 bg-gradient-to-b from-emerald-950/20 to-transparent print:border-neutral-300 print:bg-none">
           <div className="w-14 h-14 mx-auto rounded-full bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 mb-2.5 shadow-lg shadow-emerald-500/10">
