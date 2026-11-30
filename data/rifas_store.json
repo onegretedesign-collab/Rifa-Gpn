@@ -14,7 +14,177 @@
       "featured": true
     }
   ],
-  "orders": [],
-  "tickets": [],
-  "lastUpdated": 1793097951553
+  "orders": [
+    {
+      "id": "ord_vlsiu2iu",
+      "campaign_id": "camp_part_negra",
+      "buyer_name": "Maria Teste",
+      "buyer_phone": "(11) 98888-7777",
+      "buyer_cpf": "52998224725",
+      "buyer_email": "maria@teste.com",
+      "selected_numbers": [
+        192,
+        289,
+        820,
+        906,
+        918,
+        934
+      ],
+      "unit_price": 20,
+      "regular_total": 180,
+      "discount_amount": 60,
+      "has_bulk_discount": true,
+      "total_amount": 120,
+      "status": "pending",
+      "createdAt": "2026-11-30T11:35:39.368Z"
+    },
+    {
+      "id": "ord_to9qbxxs",
+      "campaign_id": "camp_part_negra",
+      "buyer_name": "João Teste",
+      "buyer_phone": "(11) 99999-8888",
+      "buyer_cpf": "52998224725",
+      "buyer_email": "joao@teste.com",
+      "selected_numbers": [
+        86,
+        140,
+        214,
+        226,
+        523,
+        578
+      ],
+      "total_amount": 120,
+      "status": "pending",
+      "createdAt": "2026-11-30T01:29:23.742Z"
+    }
+  ],
+  "tickets": [
+    {
+      "id": "t_86",
+      "campaign_id": "camp_part_negra",
+      "number": 86,
+      "status": "reserved",
+      "buyer_id": "(11) 99999-8888",
+      "buyer_name": "João Teste",
+      "order_id": "ord_to9qbxxs",
+      "updatedAt": "2026-11-30T01:29:23.749Z"
+    },
+    {
+      "id": "t_140",
+      "campaign_id": "camp_part_negra",
+      "number": 140,
+      "status": "reserved",
+      "buyer_id": "(11) 99999-8888",
+      "buyer_name": "João Teste",
+      "order_id": "ord_to9qbxxs",
+      "updatedAt": "2026-11-30T01:29:23.749Z"
+    },
+    {
+      "id": "t_214",
+      "campaign_id": "camp_part_negra",
+      "number": 214,
+      "status": "reserved",
+      "buyer_id": "(11) 99999-8888",
+      "buyer_name": "João Teste",
+      "order_id": "ord_to9qbxxs",
+      "updatedAt": "2026-11-30T01:29:23.749Z"
+    },
+    {
+      "id": "t_226",
+      "campaign_id": "camp_part_negra",
+      "number": 226,
+      "status": "reserved",
+      "buyer_id": "(11) 99999-8888",
+      "buyer_name": "João Teste",
+      "order_id": "ord_to9qbxxs",
+      "updatedAt": "2026-11-30T01:29:23.749Z"
+    },
+    {
+      "id": "t_523",
+      "campaign_id": "camp_part_negra",
+      "number": 523,
+      "status": "reserved",
+      "buyer_id": "(11) 99999-8888",
+      "buyer_name": "João Teste",
+      "order_id": "ord_to9qbxxs",
+      "updatedAt": "2026-11-30T01:29:23.749Z"
+    },
+    {
+      "id": "t_578",
+      "campaign_id": "camp_part_negra",
+      "number": 578,
+      "status": "reserved",
+      "buyer_id": "(11) 99999-8888",
+      "buyer_name": "João Teste",
+      "order_id": "ord_to9qbxxs",
+      "updatedAt": "2026-11-30T01:29:23.749Z"
+    },
+    {
+      "id": "t_192",
+      "campaign_id": "camp_part_negra",
+      "number": 192,
+      "status": "reserved",
+      "buyer_id": "(11) 98888-7777",
+      "buyer_name": "Maria Teste",
+      "order_id": "ord_vlsiu2iu",
+      "updatedAt": "2026-11-30T11:35:39.385Z"
+    },
+    {
+      "id": "t_289",
+      "campaign_id": "camp_part_negra",
+      "number": 289,
+      "status": "reserved",
+      "buyer_id": "(11) 98888-7777",
+      "buyer_name": "Maria Teste",
+      "order_id": "ord_vlsiu2iu",
+      "updatedAt": "2026-11-30T11:35:39.385Z"
+    },
+    {
+      "id": "t_820",
+      "campaign_id": "camp_part_negra",
+      "number": 820,
+      "status": "reserved",
+      "buyer_id": "(11) 98888-7777",
+      "buyer_name": "Maria Teste",
+      "order_id": "ord_vlsiu2iu",
+      "updatedAt": "2026-11-30T11:35:39.385Z"
+    },
+    {
+      "id": "t_906",
+      "campaign_id": "camp_part_negra",
+      "number": 906,
+      "status": "reserved",
+      "buyer_id": "(11) 98888-7777",
+      "buyer_name": "Maria Teste",
+      "order_id": "ord_vlsiu2iu",
+      "updatedAt": "2026-11-30T11:35:39.385Z"
+    },
+    {
+      "id": "t_918",
+      "campaign_id": "camp_part_negra",
+      "number": 918,
+      "status": "reserved",
+      "buyer_id": "(11) 98888-7777",
+      "buyer_name": "Maria Teste",
+      "order_id": "ord_vlsiu2iu",
+      "updatedAt": "2026-11-30T11:35:39.385Z"
+    },
+    {
+      "id": "t_934",
+      "campaign_id": "camp_part_negra",
+      "number": 934,
+      "status": "reserved",
+      "buyer_id": "(11) 98888-7777",
+      "buyer_name": "Maria Teste",
+      "order_id": "ord_vlsiu2iu",
+      "updatedAt": "2026-11-30T11:35:39.385Z"
+    }
+  ],
+  "adminAuth": {
+    "username": "AdminGPN",
+    "salt": "9cc7598f2d5d3c8638f7be52b4267fcc",
+    "hash": "4961645a700fd2ed9fc430b1fb589cf78f1042b76cd0a28a78dc3cf26f2c114663394563218fface3ac156c547962effb0dc019b426938b632f6e1767290a2f1",
+    "claimedAt": "2026-11-30T01:29:42.854Z"
+  },
+  "lastUpdated": 1796038539386
 }

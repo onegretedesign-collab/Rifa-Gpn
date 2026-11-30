@@ -1,18 +1,71 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { collection, query, onSnapshot, addDoc, updateDoc, doc, serverTimestamp, orderBy } from 'firebase/firestore';
 import { db, Campaign, Order, simulatePixPaymentConfirmation, resetRifasDemoData, resetAllPurchases, markOrderAsPaid } from '../services/firebaseConfig';
-import { DollarSign, Ticket, Layers, Plus, X, ToggleLeft, ToggleRight, Loader2, ArrowLeft, RefreshCw, CheckCircle, Clock, ExternalLink, Image as ImageIcon, Zap, Trash2, Lock, KeyRound, ShieldCheck, Eye, EyeOff, LogOut, User, AlertCircle, MessageCircle } from 'lucide-react';
+import {
+  DollarSign,
+  Ticket,
+  Plus,
+  X,
+  ToggleLeft,
+  ToggleRight,
+  Loader2,
+  ArrowLeft,
+  RefreshCw,
+  ExternalLink,
+  Zap,
+  Trash2,
+  Lock,
+  KeyRound,
+  ShieldCheck,
+  Eye,
+  EyeOff,
+  LogOut,
+  User,
+  AlertCircle,
+  MessageCircle,
+  Settings,
+  CheckCircle2,
+  Copy,
+  Check,
+  Globe,
+  Server,
+  Key
+} from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { formatCurrency, formatTicketNumber, generateWhatsAppTicketMessage, generateWhatsAppLink } from '../utils/raffle';
 import { useToast } from '../components/Toast';
 
+interface MpAdminFieldStatus {
+  configured: boolean;
+  value?: string;
+  preview?: string;
+  scope: string;
+}
+
+interface MpAdminConfigResponse {
+  environment: 'sandbox' | 'production';
+  siteUrl: string;
+  webhookUrl: string;
+  fields: {
+    MP_ENVIRONMENT: MpAdminFieldStatus;
+    MP_PUBLIC_KEY: MpAdminFieldStatus;
+    MP_ACCESS_TOKEN: MpAdminFieldStatus;
+    MP_WEBHOOK_SECRET: MpAdminFieldStatus;
+    SITE_URL: MpAdminFieldStatus;
+  };
+}
+
 export default function AdminDashboard() {
   const toast = useToast();
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    return localStorage.getItem('gpn_admin_auth') === 'true' || sessionStorage.getItem('gpn_admin_auth') === 'true';
-  });
+
+  // Auth state stored EXCLUSIVELY in React memory (never persisted in localStorage/sessionStorage)
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [adminUsername, setAdminUsername] = useState<string>('Admin');
+  const [authMode, setAuthMode] = useState<'loading' | 'claim_required' | 'env' | 'claimed'>('loading');
+
   const [loginUser, setLoginUser] = useState<string>('');
   const [loginPass, setLoginPass] = useState<string>('');
+  const [confirmPass, setConfirmPass] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [loginError, setLoginError] = useState<string>('');
   const [isSubmittingLogin, setIsSubmittingLogin] = useState<boolean>(false);
@@ -26,46 +79,164 @@ export default function AdminDashboard() {
   const [price, setPrice] = useState<string>('30.00');
   const [totalTickets, setTotalTickets] = useState<string>('1000');
   const [imageUrl, setImageUrl] = useState<string>('');
-  const [activeTab, setActiveTab] = useState<'campaigns' | 'orders'>('campaigns');
+  const [activeTab, setActiveTab] = useState<'campaigns' | 'orders' | 'payment_config'>('campaigns');
   const [orderFilter, setOrderFilter] = useState<'all' | 'paid' | 'pending'>('all');
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
+  const [isSyncingMp, setIsSyncingMp] = useState<boolean>(false);
 
-  const handleLogin = (e: React.FormEvent) => {
+  // Payment Configuration Tab State
+  const [mpAdminConfig, setMpAdminConfig] = useState<MpAdminConfigResponse | null>(null);
+  const [loadingMpConfig, setLoadingMpConfig] = useState<boolean>(false);
+  const [testingMpConnection, setTestingMpConnection] = useState<boolean>(false);
+  const [mpTestResult, setMpTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [copiedWebhook, setCopiedWebhook] = useState<boolean>(false);
+
+  const isAuthenticated = Boolean(adminToken);
+
+  // Check server admin auth configuration status on mount
+  useEffect(() => {
+    let active = true;
+    fetch('/api/admin/auth-status')
+      .then((res) => res.json())
+      .then((data) => {
+        if (!active) return;
+        if (data?.mode === 'claim_required') setAuthMode('claim_required');
+        else if (data?.mode === 'env') setAuthMode('env');
+        else setAuthMode('claimed');
+      })
+      .catch(() => {
+        if (active) setAuthMode('claimed');
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const loadMpAdminConfig = useCallback(async (token: string) => {
+    setLoadingMpConfig(true);
+    try {
+      const res = await fetch('/api/mp/admin-config', {
+        headers: {
+          Authorization: `Bearer ${token}`
+        }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setMpAdminConfig(data);
+      }
+    } catch (err) {
+      console.error('Erro ao carregar configuração Mercado Pago:', err);
+    } finally {
+      setLoadingMpConfig(false);
+    }
+  }, []);
+
+  const handleClaimAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError('');
+
+    const cleanUser = loginUser.trim() || 'Admin';
+    const cleanPass = loginPass.trim();
+
+    if (cleanPass.length < 6) {
+      setLoginError('Defina uma senha forte com pelo menos 6 caracteres.');
+      return;
+    }
+
+    if (cleanPass !== confirmPass.trim()) {
+      setLoginError('As senhas digitadas não conferem.');
+      return;
+    }
+
+    setIsSubmittingLogin(true);
+    try {
+      const res = await fetch('/api/admin/claim', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: cleanUser, password: cleanPass })
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.token) {
+        setLoginError(data?.message || 'Não foi possível configurar o acesso de administrador.');
+        return;
+      }
+
+      setAdminToken(data.token);
+      setAdminUsername(data.username || cleanUser);
+      setAuthMode('claimed');
+      setLoginPass('');
+      setConfirmPass('');
+      toast.success('Senha do administrador definida com segurança!', 'Acesso Configurado');
+    } catch {
+      setLoginError('Erro de conexão com o servidor.');
+    } finally {
+      setIsSubmittingLogin(false);
+    }
+  };
+
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError('');
     setIsSubmittingLogin(true);
 
-    const cleanUser = loginUser.trim();
-    const cleanPass = loginPass.trim();
+    try {
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: loginUser.trim(),
+          password: loginPass.trim()
+        })
+      });
 
-    // Required credentials: Login: Gpn, Senha: 124578
-    if (cleanUser.toLowerCase() === 'gpn' && cleanPass === '124578') {
-      localStorage.setItem('gpn_admin_auth', 'true');
-      sessionStorage.setItem('gpn_admin_auth', 'true');
-      setIsAuthenticated(true);
+      const data = await res.json();
+      if (!res.ok || !data?.token) {
+        setLoginError(data?.message || 'Login ou senha incorretos.');
+        toast.error('Usuário ou senha incorretos.', 'Acesso Negado');
+        return;
+      }
+
+      setAdminToken(data.token);
+      setAdminUsername(data.username || loginUser.trim() || 'Admin');
+      setLoginPass('');
       setLoginError('');
-      toast.success('Acesso liberado com sucesso! Bem-vindo, Gpn.', 'Login Autorizado');
-    } else {
-      setLoginError('Login ou senha incorretos. Verifique suas credenciais e tente novamente.');
-      toast.error('Usuário ou senha incorretos.', 'Acesso Negado');
+      toast.success(`Acesso liberado! Bem-vindo, ${data.username || 'Admin'}.`, 'Login Autorizado');
+    } catch {
+      setLoginError('Erro de conexão ao autenticar no servidor.');
+    } finally {
+      setIsSubmittingLogin(false);
     }
-    setIsSubmittingLogin(false);
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem('gpn_admin_auth');
-    sessionStorage.removeItem('gpn_admin_auth');
-    setIsAuthenticated(false);
+  const handleLogout = async () => {
+    const token = adminToken;
+    setAdminToken(null);
+    setMpAdminConfig(null);
+    setMpTestResult(null);
     setLoginUser('');
     setLoginPass('');
+    setConfirmPass('');
+
+    if (token) {
+      fetch('/api/admin/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` }
+      }).catch(() => {
+        // silent
+      });
+    }
     toast.info('Você saiu da área administrativa.', 'Sessão Encerrada');
   };
 
   useEffect(() => {
-    if (!isAuthenticated) {
+    if (!isAuthenticated || !adminToken) {
       setLoading(false);
       return;
     }
+
+    setLoading(true);
+    loadMpAdminConfig(adminToken);
 
     const unsubCamp = onSnapshot(query(collection(db, 'campaigns'), orderBy('createdAt', 'desc')), (s) => {
       setCampaigns(s.docs.map((d: any) => ({ id: d.id, ...d.data() })));
@@ -82,7 +253,7 @@ export default function AdminDashboard() {
       unsubCamp();
       unsubOrders();
     };
-  }, [isAuthenticated]);
+  }, [isAuthenticated, adminToken, loadMpAdminConfig]);
 
   const paidOrders = orders.filter(o => o.status === 'paid');
   const pendingOrders = orders.filter(o => o.status === 'pending');
@@ -96,7 +267,9 @@ export default function AdminDashboard() {
     await addDoc(collection(db, 'campaigns'), {
       title: title.trim(),
       description: description.trim() || 'Participe agora deste super sorteio oficial!',
-      price_per_ticket: parseFloat(price.replace(',', '.')),
+      price_per_ticket: parseFloat(price.replace(',', '.')) || 30.0,
+      bulk_price_per_ticket: 20.0,
+      bulk_min_exclusive: 5,
       total_tickets: parseInt(totalTickets, 10) || 1000,
       imageUrl: imageUrl.trim() || 'https://i.postimg.cc/PqCc2GLm/fundo.png',
       status: 'active',
@@ -117,18 +290,19 @@ export default function AdminDashboard() {
     });
   };
 
-  const handleApproveOrderSimulated = async (orderId: string) => {
+  const handleApproveOrderManual = async (orderId: string) => {
+    if (!adminToken) return;
     setActionLoadingId(orderId);
     try {
-      await simulatePixPaymentConfirmation(orderId);
-    } catch (err) {
+      await simulatePixPaymentConfirmation(orderId, adminToken);
+      toast.success('Pedido aprovado e números confirmados!', 'Baixa Manual');
+    } catch (err: any) {
       console.error(err);
+      toast.error(err?.message || 'Erro ao aprovar pedido.', 'Erro');
     } finally {
       setActionLoadingId(null);
     }
   };
-
-  const [isSyncingMp, setIsSyncingMp] = useState<boolean>(false);
 
   const handleSyncMercadoPago = async (silent: boolean = false) => {
     setIsSyncingMp(true);
@@ -154,11 +328,11 @@ export default function AdminDashboard() {
         const data = await checkRes.json();
         if (data.approved && data.approved.length > 0) {
           for (const app of data.approved) {
-            await markOrderAsPaid(app.orderId, app.paymentId, app);
+            await markOrderAsPaid(app.orderId, app.paymentId, app, adminToken || undefined);
           }
-          toast.success(`${data.approved.length} pagamento(s) Pix baixado(s) e confirmados!`, 'Mercado Pago Sincronizado');
+          toast.success(`${data.approved.length} pagamento(s) baixado(s) e confirmado(s)!`, 'Mercado Pago Sincronizado');
         } else if (!silent) {
-          toast.info('Nenhum novo pagamento Pix compensado até o momento.', 'Mercado Pago');
+          toast.info('Nenhum novo pagamento compensado até o momento.', 'Mercado Pago');
         }
       }
     } catch (err) {
@@ -169,33 +343,91 @@ export default function AdminDashboard() {
     }
   };
 
-  const handleResetPurchases = () => {
-    if (window.confirm('Tem certeza que deseja zerar todas as compras e liberar todos os 1000 números?')) {
-      resetAllPurchases();
+  const handleTestMpConnection = async () => {
+    if (!adminToken) return;
+    setTestingMpConnection(true);
+    setMpTestResult(null);
+    try {
+      const res = await fetch('/api/mp/test-connection', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminToken}`
+        }
+      });
+      const data = await res.json();
+      if (res.ok && data.status === 'success') {
+        const label = data.account?.nickname || data.account?.email || `ID ${data.account?.id}`;
+        setMpTestResult({
+          ok: true,
+          message: `Conexão validada com sucesso (${data.environment})! Conta: ${label}`
+        });
+        toast.success('Credenciais do Mercado Pago válidas!', 'Conexão OK');
+      } else {
+        setMpTestResult({
+          ok: false,
+          message: data?.message || 'Falha ao validar MP_ACCESS_TOKEN no servidor.'
+        });
+      }
+    } catch {
+      setMpTestResult({
+        ok: false,
+        message: 'Erro de rede ao testar conexão com o servidor.'
+      });
+    } finally {
+      setTestingMpConnection(false);
     }
   };
 
-  // If not authenticated, require Admin credentials
+  const handleCopyWebhookUrl = () => {
+    const url = mpAdminConfig?.webhookUrl || 'https://rifashowgpn.com.br/api/mp/webhook';
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(url).catch(() => {});
+    }
+    setCopiedWebhook(true);
+    toast.success('URL do Webhook copiada!', 'Webhook Mercado Pago');
+    setTimeout(() => setCopiedWebhook(false), 2200);
+  };
+
+  const handleResetPurchases = () => {
+    if (!adminToken) return;
+    if (window.confirm('Tem certeza que deseja zerar todas as compras e liberar todos os 1000 números?')) {
+      resetAllPurchases(adminToken);
+    }
+  };
+
+  // Auth loading state
+  if (authMode === 'loading') {
+    return (
+      <div className="min-h-[calc(100vh-4rem)] flex items-center justify-center p-4">
+        <Loader2 className="w-7 h-7 animate-spin text-emerald-500" />
+      </div>
+    );
+  }
+
+  // If not authenticated, render secure server-verified Claim or Login form
   if (!isAuthenticated) {
+    const isClaimMode = authMode === 'claim_required';
+
     return (
       <div className="min-h-[calc(100vh-4rem)] flex items-center justify-center p-4">
         <div className="w-full max-w-md">
           <div className="bg-neutral-900 border border-neutral-800 rounded-3xl p-6 sm:p-8 shadow-2xl relative overflow-hidden">
-            {/* Top accent line */}
             <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-emerald-500 via-teal-400 to-emerald-500" />
 
-            {/* Header Icon & Title */}
             <div className="text-center mb-6">
               <div className="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-emerald-500/20 to-neutral-900 border border-emerald-500/30 flex items-center justify-center shadow-lg shadow-emerald-500/10 mb-3">
                 <ShieldCheck className="w-7 h-7 text-emerald-400" />
               </div>
-              <h2 className="text-xl font-black text-white tracking-tight">Área Restrita ADMIN</h2>
+              <h1 className="text-xl font-black text-white tracking-tight">
+                {isClaimMode ? 'Configurar Acesso ADMIN' : 'Área Restrita ADMIN'}
+              </h1>
               <p className="text-xs text-neutral-400 mt-1">
-                Painel de controle e faturamento do Grupo Part Negra
+                {isClaimMode
+                  ? 'Primeiro acesso: defina o usuário e uma senha forte para proteger o painel Rifashowgpn.'
+                  : 'Painel de controle, pedidos e configuração Mercado Pago'}
               </p>
             </div>
 
-            {/* Error Message */}
             {loginError && (
               <div className="mb-4 p-3 bg-red-950/60 border border-red-500/40 rounded-xl flex items-center gap-2.5 text-xs text-red-300">
                 <AlertCircle className="w-4 h-4 text-red-400 flex-shrink-0" />
@@ -203,21 +435,21 @@ export default function AdminDashboard() {
               </div>
             )}
 
-            {/* Form */}
-            <form onSubmit={handleLogin} className="space-y-4">
+            <form onSubmit={isClaimMode ? handleClaimAdmin : handleLogin} className="space-y-4">
               <div>
-                <label className="text-xs font-semibold text-neutral-300 block mb-1.5">
-                  Login / Usuário
+                <label htmlFor="admin-user-input" className="text-xs font-semibold text-neutral-300 block mb-1.5">
+                  Usuário Administrador
                 </label>
                 <div className="relative">
                   <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-neutral-500">
                     <User className="w-4 h-4" />
                   </div>
                   <input
+                    id="admin-user-input"
                     type="text"
                     required
                     autoFocus
-                    placeholder="Digite o login (Gpn)"
+                    placeholder="Ex: Admin"
                     value={loginUser}
                     onChange={(e) => {
                       setLoginUser(e.target.value);
@@ -229,17 +461,19 @@ export default function AdminDashboard() {
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-neutral-300 block mb-1.5">
-                  Senha
+                <label htmlFor="admin-pass-input" className="text-xs font-semibold text-neutral-300 block mb-1.5">
+                  {isClaimMode ? 'Nova Senha (mínimo 6 caracteres)' : 'Senha de Acesso'}
                 </label>
                 <div className="relative">
                   <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-neutral-500">
                     <Lock className="w-4 h-4" />
                   </div>
                   <input
+                    id="admin-pass-input"
                     type={showPassword ? 'text' : 'password'}
                     required
-                    placeholder="Digite a senha (124578)"
+                    minLength={isClaimMode ? 6 : 1}
+                    placeholder={isClaimMode ? 'Crie uma senha segura' : 'Digite sua senha'}
                     value={loginPass}
                     onChange={(e) => {
                       setLoginPass(e.target.value);
@@ -258,6 +492,32 @@ export default function AdminDashboard() {
                 </div>
               </div>
 
+              {isClaimMode && (
+                <div>
+                  <label htmlFor="admin-confirm-pass-input" className="text-xs font-semibold text-neutral-300 block mb-1.5">
+                    Confirmar Senha
+                  </label>
+                  <div className="relative">
+                    <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-neutral-500">
+                      <Lock className="w-4 h-4" />
+                    </div>
+                    <input
+                      id="admin-confirm-pass-input"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      placeholder="Repita a senha"
+                      value={confirmPass}
+                      onChange={(e) => {
+                        setConfirmPass(e.target.value);
+                        if (loginError) setLoginError('');
+                      }}
+                      className="w-full bg-neutral-950 border border-neutral-800 focus:border-emerald-500 rounded-xl pl-10 pr-3.5 py-3 text-sm text-white placeholder-neutral-600 focus:outline-none transition font-mono shadow-inner"
+                    />
+                  </div>
+                </div>
+              )}
+
               <button
                 type="submit"
                 disabled={isSubmittingLogin}
@@ -268,13 +528,18 @@ export default function AdminDashboard() {
                 ) : (
                   <>
                     <KeyRound className="w-4 h-4 stroke-[2.5]" />
-                    <span>Entrar no Painel</span>
+                    <span>{isClaimMode ? 'Salvar Senha e Entrar' : 'Entrar no Painel'}</span>
                   </>
                 )}
               </button>
             </form>
 
-            {/* Back link */}
+            {isClaimMode && (
+              <p className="mt-4 text-[11px] text-neutral-500 text-center leading-relaxed">
+                Dica: você também pode definir <code className="text-neutral-300">ADMIN_PASSCODE</code> diretamente nas variáveis de ambiente do servidor.
+              </p>
+            )}
+
             <div className="mt-6 pt-4 border-t border-neutral-800/80 text-center">
               <Link
                 to="/"
@@ -303,6 +568,54 @@ export default function AdminDashboard() {
     return true;
   });
 
+  const paymentConfigRows = [
+    {
+      key: 'MP_ENVIRONMENT',
+      label: 'Ambiente do Mercado Pago',
+      description: 'Define se o checkout opera em modo de teste (sandbox) ou cobrança real (production).',
+      scopeLabel: 'Backend + Frontend',
+      configured: mpAdminConfig?.fields?.MP_ENVIRONMENT?.configured ?? true,
+      detail: mpAdminConfig?.fields?.MP_ENVIRONMENT?.value || 'sandbox',
+      isSecret: false
+    },
+    {
+      key: 'MP_PUBLIC_KEY',
+      label: 'Chave Pública (Public Key)',
+      description: 'Usada no navegador para inicializar o SDK JS v2 e renderizar o Payment Brick e Status Screen Brick.',
+      scopeLabel: 'Frontend (Pública)',
+      configured: mpAdminConfig?.fields?.MP_PUBLIC_KEY?.configured ?? false,
+      detail: mpAdminConfig?.fields?.MP_PUBLIC_KEY?.preview || 'Não configurada',
+      isSecret: false
+    },
+    {
+      key: 'MP_ACCESS_TOKEN',
+      label: 'Access Token Privado',
+      description: 'Usado exclusivamente no servidor para criar pagamentos e consultar status na API oficial v2.',
+      scopeLabel: 'Exclusivo Backend (Secreto)',
+      configured: mpAdminConfig?.fields?.MP_ACCESS_TOKEN?.configured ?? false,
+      detail: mpAdminConfig?.fields?.MP_ACCESS_TOKEN?.configured ? 'Configurado no servidor (oculto)' : 'Pendente no .env / Secrets',
+      isSecret: true
+    },
+    {
+      key: 'MP_WEBHOOK_SECRET',
+      label: 'Assinatura Secreta do Webhook',
+      description: 'Valida a assinatura HMAC-SHA256 (x-signature) de cada notificação automática recebida em /api/mp/webhook.',
+      scopeLabel: 'Exclusivo Backend (Secreto)',
+      configured: mpAdminConfig?.fields?.MP_WEBHOOK_SECRET?.configured ?? false,
+      detail: mpAdminConfig?.fields?.MP_WEBHOOK_SECRET?.configured ? 'Configurado no servidor (oculto)' : 'Pendente no .env / Secrets',
+      isSecret: true
+    },
+    {
+      key: 'SITE_URL',
+      label: 'URL Base do Site',
+      description: 'Domínio público do seu site usado para gerar a URL de notificação (Webhook) enviada ao Mercado Pago.',
+      scopeLabel: 'Backend Webhook',
+      configured: mpAdminConfig?.fields?.SITE_URL?.configured ?? false,
+      detail: mpAdminConfig?.fields?.SITE_URL?.value || 'https://rifashowgpn.com.br',
+      isSecret: false
+    }
+  ];
+
   return (
     <div className="max-w-5xl mx-auto p-4 sm:p-8 space-y-6 pb-16">
       {/* Header */}
@@ -315,11 +628,11 @@ export default function AdminDashboard() {
             <span className="text-neutral-600">•</span>
             <span className="text-[10px] text-emerald-400 font-mono font-bold bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20 flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              Sessão Ativa: Gpn
+              Sessão Ativa: {adminUsername}
             </span>
           </div>
-          <h1 className="text-xl sm:text-2xl font-black text-white">Painel Administrativo Rifas GPN</h1>
-          <p className="text-xs text-neutral-400">Visão financeira em tempo real, gestão de cotas e campanhas</p>
+          <h1 className="text-xl sm:text-2xl font-black text-white">Painel Administrativo Rifashowgpn</h1>
+          <p className="text-xs text-neutral-400">Visão financeira em tempo real, gestão de cotas e Checkout Mercado Pago</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -328,7 +641,7 @@ export default function AdminDashboard() {
             disabled={isSyncingMp}
             onClick={() => handleSyncMercadoPago(false)}
             className="flex items-center gap-1.5 px-3 py-2 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 rounded-xl text-emerald-400 hover:text-emerald-300 text-xs font-bold transition cursor-pointer"
-            title="Sincronizar pagamentos Pix com a API do Mercado Pago"
+            title="Sincronizar pagamentos pendentes com a API do Mercado Pago"
           >
             {isSyncingMp ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -348,9 +661,9 @@ export default function AdminDashboard() {
           </button>
           <button
             type="button"
-            onClick={() => resetRifasDemoData()}
+            onClick={() => adminToken && resetRifasDemoData(adminToken)}
             className="flex items-center gap-1.5 px-3 py-2 bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 rounded-xl text-neutral-400 hover:text-white text-xs transition cursor-pointer"
-            title="Restaurar dados de teste"
+            title="Restaurar campanha padrão"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Restaurar</span>
@@ -396,42 +709,42 @@ export default function AdminDashboard() {
             {totalSold.toLocaleString('pt-BR')} / {(campaigns[0]?.total_tickets || 1000).toLocaleString('pt-BR')}
           </p>
           <p className="text-[11px] text-neutral-500 mt-1 font-mono">
-            Baixa atômica no banco de dados
+            Baixa automática via Webhook MP
           </p>
         </div>
 
         <div className="p-5 bg-neutral-900 border border-neutral-800 rounded-2xl shadow-xl">
           <span className="text-xs font-semibold uppercase tracking-wider text-neutral-400 block">
-            Aguardando Pix
+            Aguardando Pagamento
           </span>
           <p className="text-2xl sm:text-3xl font-black font-mono text-amber-400 mt-1">
             {pendingOrders.length}
           </p>
           <p className="text-[11px] text-neutral-500 mt-1 font-mono">
-            Expiração em 15 minutos (Cron)
+            Checkout Bricks • Pix e Cartões
           </p>
         </div>
       </div>
 
       {/* Tabs Switcher */}
-      <div className="flex border-b border-neutral-800 text-xs font-bold gap-6">
+      <div className="flex flex-wrap border-b border-neutral-800 text-xs font-bold gap-5 sm:gap-6">
         <button
           type="button"
           onClick={() => setActiveTab('campaigns')}
-          className={`pb-3 border-b-2 transition-all flex items-center gap-1.5 ${
+          className={`pb-3 border-b-2 transition-all flex items-center gap-1.5 cursor-pointer ${
             activeTab === 'campaigns'
               ? 'border-emerald-500 text-emerald-400'
               : 'border-transparent text-neutral-400 hover:text-white'
           }`}
         >
           <Ticket className="w-4 h-4" />
-          Campanhas Cadastradas ({campaigns.length})
+          Campanhas ({campaigns.length})
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('orders')}
-          className={`pb-3 border-b-2 transition-all flex items-center gap-1.5 ${
+          className={`pb-3 border-b-2 transition-all flex items-center gap-1.5 cursor-pointer ${
             activeTab === 'orders'
               ? 'border-emerald-500 text-emerald-400'
               : 'border-transparent text-neutral-400 hover:text-white'
@@ -439,6 +752,22 @@ export default function AdminDashboard() {
         >
           <DollarSign className="w-4 h-4" />
           Fluxo de Pedidos ({orders.length})
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('payment_config');
+            if (adminToken) loadMpAdminConfig(adminToken);
+          }}
+          className={`pb-3 border-b-2 transition-all flex items-center gap-1.5 cursor-pointer ${
+            activeTab === 'payment_config'
+              ? 'border-emerald-500 text-emerald-400'
+              : 'border-transparent text-neutral-400 hover:text-white'
+          }`}
+        >
+          <Settings className="w-4 h-4" />
+          Configurações de Pagamento
         </button>
       </div>
 
@@ -493,6 +822,7 @@ export default function AdminDashboard() {
                       type="button"
                       onClick={() => toggleStatus(camp.id, camp.status)}
                       className="p-1 hover:opacity-80 transition cursor-pointer"
+                      aria-label={camp.status === 'active' ? 'Pausar rifa' : 'Ativar rifa'}
                       title={camp.status === 'active' ? 'Pausar rifa' : 'Ativar rifa'}
                     >
                       {camp.status === 'active' ? (
@@ -514,11 +844,10 @@ export default function AdminDashboard() {
         <div className="bg-neutral-900 border border-neutral-800 rounded-2xl overflow-hidden shadow-xl space-y-3">
           <div className="p-4 border-b border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <span className="text-xs font-bold uppercase tracking-wider text-neutral-400">
-              Histórico de Vendas Pix
+              Histórico de Vendas (Pix e Cartões)
             </span>
 
-            {/* Actions & Filter buttons */}
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 disabled={isSyncingMp}
@@ -534,27 +863,27 @@ export default function AdminDashboard() {
                 <button
                   type="button"
                   onClick={() => setOrderFilter('all')}
-                  className={`px-2.5 py-1 rounded-lg ${orderFilter === 'all' ? 'bg-neutral-800 text-white font-bold' : 'text-neutral-500 hover:text-neutral-300'}`}
+                  className={`px-2.5 py-1 rounded-lg cursor-pointer ${orderFilter === 'all' ? 'bg-neutral-800 text-white font-bold' : 'text-neutral-500 hover:text-neutral-300'}`}
                 >
                   Todos ({orders.length})
                 </button>
-              <button
-                type="button"
-                onClick={() => setOrderFilter('paid')}
-                className={`px-2.5 py-1 rounded-lg ${orderFilter === 'paid' ? 'bg-emerald-500/20 text-emerald-400 font-bold' : 'text-neutral-500 hover:text-neutral-300'}`}
-              >
-                Pagos ({paidOrders.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setOrderFilter('pending')}
-                className={`px-2.5 py-1 rounded-lg ${orderFilter === 'pending' ? 'bg-amber-500/20 text-amber-400 font-bold' : 'text-neutral-500 hover:text-neutral-300'}`}
-              >
-                Pendentes ({pendingOrders.length})
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setOrderFilter('paid')}
+                  className={`px-2.5 py-1 rounded-lg cursor-pointer ${orderFilter === 'paid' ? 'bg-emerald-500/20 text-emerald-400 font-bold' : 'text-neutral-500 hover:text-neutral-300'}`}
+                >
+                  Pagos ({paidOrders.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOrderFilter('pending')}
+                  className={`px-2.5 py-1 rounded-lg cursor-pointer ${orderFilter === 'pending' ? 'bg-amber-500/20 text-amber-400 font-bold' : 'text-neutral-500 hover:text-neutral-300'}`}
+                >
+                  Pendentes ({pendingOrders.length})
+                </button>
+              </div>
             </div>
           </div>
-        </div>
 
           <div className="divide-y divide-neutral-800 max-h-[500px] overflow-y-auto">
             {filteredOrders.length === 0 ? (
@@ -565,17 +894,28 @@ export default function AdminDashboard() {
               filteredOrders.map((ord) => (
                 <div key={ord.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs hover:bg-neutral-800/30 transition">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-mono font-bold text-white">#{ord.id.slice(-6).toUpperCase()}</span>
                       <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
                         ord.status === 'paid'
                           ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                          : ord.status === 'expired'
+                          : ord.status === 'expired' || ord.status === 'rejected'
                           ? 'bg-red-500/10 text-red-400 border border-red-500/20'
                           : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
                       }`}>
-                        {ord.status === 'paid' ? 'Pago' : ord.status === 'expired' ? 'Expirado' : 'Aguardando Pix'}
+                        {ord.status === 'paid'
+                          ? 'Pago'
+                          : ord.status === 'rejected'
+                          ? 'Recusado/Estornado'
+                          : ord.status === 'expired'
+                          ? 'Expirado'
+                          : 'Aguardando Pagamento'}
                       </span>
+                      {ord.payment_method_id && (
+                        <span className="text-[10px] font-mono text-neutral-400 bg-neutral-950 border border-neutral-800 px-2 py-0.5 rounded-full uppercase">
+                          {ord.payment_method_id}
+                        </span>
+                      )}
                     </div>
 
                     <div className="mt-1 text-neutral-400 text-[11px]">
@@ -596,16 +936,16 @@ export default function AdminDashboard() {
                       <button
                         type="button"
                         disabled={actionLoadingId === ord.id}
-                        onClick={() => handleApproveOrderSimulated(ord.id)}
+                        onClick={() => handleApproveOrderManual(ord.id)}
                         className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-400 border border-emerald-500/30 rounded-xl text-[11px] font-bold transition cursor-pointer"
-                        title="Simular Webhook Pix do Mercado Pago"
+                        title="Confirmar pagamento manualmente como administrador"
                       >
                         {actionLoadingId === ord.id ? (
                           <Loader2 className="w-3 h-3 animate-spin" />
                         ) : (
                           <Zap className="w-3 h-3" />
                         )}
-                        Simular Baixa
+                        Aprovar Manual
                       </button>
                     )}
 
@@ -648,6 +988,138 @@ export default function AdminDashboard() {
         </div>
       )}
 
+      {/* Tab: Configurações de Pagamento (Mercado Pago Checkout Bricks) */}
+      {activeTab === 'payment_config' && (
+        <div className="space-y-4">
+          <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-5 shadow-xl space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-neutral-800">
+              <div>
+                <h2 className="text-sm font-black text-white flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                  Integração Mercado Pago Checkout Bricks (SDK v2)
+                </h2>
+                <p className="text-xs text-neutral-400 mt-1">
+                  Por segurança, chaves secretas (<code className="text-neutral-300">MP_ACCESS_TOKEN</code> e <code className="text-neutral-300">MP_WEBHOOK_SECRET</code>) nunca são expostas nem editadas no navegador — são lidas exclusivamente via variáveis de ambiente no servidor.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={loadingMpConfig}
+                  onClick={() => adminToken && loadMpAdminConfig(adminToken)}
+                  className="px-3 py-2 bg-neutral-950 hover:bg-neutral-800 border border-neutral-800 rounded-xl text-xs text-neutral-300 font-semibold flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingMpConfig ? 'animate-spin text-emerald-400' : ''}`} />
+                  <span>Atualizar</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={testingMpConnection}
+                  onClick={handleTestMpConnection}
+                  className="px-3.5 py-2 bg-emerald-500 hover:bg-emerald-400 text-neutral-950 font-black rounded-xl text-xs flex items-center gap-1.5 transition shadow-lg shadow-emerald-500/20 cursor-pointer disabled:opacity-50"
+                >
+                  {testingMpConnection ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Server className="w-3.5 h-3.5" />
+                  )}
+                  <span>Testar Conexão</span>
+                </button>
+              </div>
+            </div>
+
+            {mpTestResult && (
+              <div
+                className={`p-3.5 rounded-xl border text-xs flex items-center gap-2.5 ${
+                  mpTestResult.ok
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                    : 'bg-red-950/50 border-red-500/35 text-red-300'
+                }`}
+              >
+                {mpTestResult.ok ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+                )}
+                <span>{mpTestResult.message}</span>
+              </div>
+            )}
+
+            {/* Status das 5 variáveis obrigatórias */}
+            <div className="grid grid-cols-1 gap-3">
+              {paymentConfigRows.map((item) => (
+                <div
+                  key={item.key}
+                  className="p-3.5 rounded-2xl bg-neutral-950 border border-neutral-800/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-bold text-xs text-white flex items-center gap-1.5">
+                        {item.isSecret ? (
+                          <Key className="w-3.5 h-3.5 text-amber-400" />
+                        ) : (
+                          <Globe className="w-3.5 h-3.5 text-emerald-400" />
+                        )}
+                        {item.key}
+                      </span>
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-neutral-900 border border-neutral-800 text-neutral-400">
+                        {item.scopeLabel}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-neutral-400 leading-snug">{item.description}</p>
+                  </div>
+
+                  <div className="flex items-center sm:flex-col sm:items-end justify-between gap-1 shrink-0">
+                    <span
+                      className={`text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full border ${
+                        item.configured
+                          ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                          : 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                      }`}
+                    >
+                      {item.configured ? 'Configurado' : 'Pendente'}
+                    </span>
+                    <span className="text-[11px] font-mono text-neutral-400">{item.detail}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* URL do Webhook Gerada */}
+            <div className="p-4 rounded-2xl bg-neutral-950 border border-emerald-500/25 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-white">
+                  URL do Webhook para cadastrar no Painel do Mercado Pago
+                </span>
+                <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full">
+                  Evento: payment
+                </span>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  readOnly
+                  aria-label="URL do Webhook Mercado Pago"
+                  value={mpAdminConfig?.webhookUrl || 'https://rifashowgpn.com.br/api/mp/webhook'}
+                  className="flex-1 bg-neutral-900 border border-neutral-800 rounded-xl px-3 py-2.5 text-xs font-mono text-emerald-300 focus:outline-none select-all"
+                />
+                <button
+                  type="button"
+                  onClick={handleCopyWebhookUrl}
+                  className="px-4 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-neutral-950 font-black text-xs rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0"
+                >
+                  {copiedWebhook ? <Check className="w-3.5 h-3.5 stroke-[3]" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedWebhook ? 'Copiado!' : 'Copiar URL'}</span>
+                </button>
+              </div>
+              <p className="text-[11px] text-neutral-400 leading-relaxed">
+                No portal <strong className="text-neutral-200">Mercado Pago Developers → Suas integrações → Webhooks</strong>, cole a URL acima, marque o evento <strong className="text-neutral-200">Pagamentos (payment)</strong> e copie a <em>Assinatura secreta</em> gerada para a variável <code className="text-neutral-200">MP_WEBHOOK_SECRET</code> no seu arquivo <code className="text-neutral-200">.env</code> ou painel de Secrets do servidor.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Modal Criar Nova Rifa */}
       {isModalOpen && (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-50">
@@ -660,7 +1132,8 @@ export default function AdminDashboard() {
               <button
                 type="button"
                 onClick={() => setIsModalOpen(false)}
-                className="p-1 hover:text-white text-neutral-400 transition"
+                aria-label="Fechar modal"
+                className="p-1 hover:text-white text-neutral-400 transition cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -674,7 +1147,7 @@ export default function AdminDashboard() {
                 <input
                   type="text"
                   required
-                  placeholder="Ex: PlayStation 5 Slim 1TB + 2 Jogos"
+                  placeholder="Ex: Show Completo do Grupo Part Negra"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   className="w-full bg-neutral-950 border border-neutral-800 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-emerald-500"
@@ -687,7 +1160,7 @@ export default function AdminDashboard() {
                 </label>
                 <input
                   type="text"
-                  placeholder="Ex: Console novo na caixa lacrada com garantia oficial"
+                  placeholder="Ex: Participe do sorteio pela Loteria Federal"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   className="w-full bg-neutral-950 border border-neutral-800 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-emerald-500"
@@ -702,7 +1175,7 @@ export default function AdminDashboard() {
                   <input
                     type="text"
                     required
-                    placeholder="0.50"
+                    placeholder="30.00"
                     value={price}
                     onChange={(e) => setPrice(e.target.value)}
                     className="w-full bg-neutral-950 border border-neutral-800 rounded-xl p-3 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
@@ -731,34 +1204,11 @@ export default function AdminDashboard() {
                 </label>
                 <input
                   type="url"
-                  placeholder="https://images.unsplash.com/..."
+                  placeholder="https://i.postimg.cc/PqCc2GLm/fundo.png"
                   value={imageUrl}
                   onChange={(e) => setImageUrl(e.target.value)}
                   className="w-full bg-neutral-950 border border-neutral-800 rounded-xl p-3 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
                 />
-                <div className="flex gap-2 mt-2">
-                  <button
-                    type="button"
-                    onClick={() => setImageUrl('https://images.unsplash.com/photo-1606813907291-d86efa9b94db?auto=format&fit=crop&w=800&q=80')}
-                    className="text-[10px] bg-neutral-950 border border-neutral-800 px-2 py-1 rounded-lg text-neutral-400 hover:text-white"
-                  >
-                    Ex: PS5
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setImageUrl('https://images.unsplash.com/photo-1592750475338-74b7b21085ab?auto=format&fit=crop&w=800&q=80')}
-                    className="text-[10px] bg-neutral-950 border border-neutral-800 px-2 py-1 rounded-lg text-neutral-400 hover:text-white"
-                  >
-                    Ex: iPhone
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setImageUrl('https://images.unsplash.com/photo-1558981403-c5f9899a28bc?auto=format&fit=crop&w=800&q=80')}
-                    className="text-[10px] bg-neutral-950 border border-neutral-800 px-2 py-1 rounded-lg text-neutral-400 hover:text-white"
-                  >
-                    Ex: Moto
-                  </button>
-                </div>
               </div>
 
               <div className="pt-2">

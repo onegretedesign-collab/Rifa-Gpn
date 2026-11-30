@@ -2,8 +2,18 @@ import express from 'express';
 import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
-import { MercadoPagoConfig, Payment } from 'mercadopago';
+import { MercadoPagoConfig, Payment, User } from 'mercadopago';
+import {
+  verifyMercadoPagoWebhookSignature,
+  buildWebhookUrl,
+  isPublicNotificationUrl,
+  resolveIdempotencyKey,
+  mapMpStatusToOrderStatus,
+  computeAuthoritativeAmount,
+  computeAuthoritativePricing
+} from './src/utils/mpSecurity.ts';
 
 dotenv.config();
 
@@ -13,7 +23,55 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
-app.use(express.json());
+app.use(express.json({ limit: '1mb' }));
+
+// =========================================================================
+// 0. CONFIGURAÇÃO SEGURA DE CREDENCIAIS (EXCLUSIVO BACKEND VIA process.env)
+// =========================================================================
+function getMpRuntimeConfig() {
+  const envRaw = (process.env.MP_ENVIRONMENT || 'sandbox').trim().toLowerCase();
+  const environment: 'sandbox' | 'production' = envRaw === 'production' ? 'production' : 'sandbox';
+  const publicKey = (
+    process.env.MP_PUBLIC_KEY ||
+    process.env.MERCADO_PAGO_PUBLIC_KEY ||
+    process.env.VITE_MP_PUBLIC_KEY ||
+    process.env.VITE_MERCADO_PAGO_PUBLIC_KEY ||
+    ''
+  ).trim();
+  const accessToken = (
+    process.env.MP_ACCESS_TOKEN ||
+    process.env.MERCADO_PAGO_ACCESS_TOKEN ||
+    ''
+  ).trim();
+  const webhookSecret = (process.env.MP_WEBHOOK_SECRET || '').trim();
+  const siteUrl = (process.env.SITE_URL || process.env.APP_URL || 'https://rifashowgpn.com.br').trim();
+  const webhookUrl = buildWebhookUrl(siteUrl);
+
+  return {
+    environment,
+    publicKey,
+    accessToken,
+    webhookSecret,
+    siteUrl,
+    webhookUrl
+  };
+}
+
+function createMercadoPagoPaymentClient(): { payment: Payment; user: User; config: ReturnType<typeof getMpRuntimeConfig> } | null {
+  const config = getMpRuntimeConfig();
+  if (!config.accessToken) {
+    return null;
+  }
+  const mpClient = new MercadoPagoConfig({
+    accessToken: config.accessToken,
+    options: { timeout: 12000 }
+  });
+  return {
+    payment: new Payment(mpClient),
+    user: new User(mpClient),
+    config
+  };
+}
 
 // =========================================================================
 // 1. BANCO DE DADOS CENTRALIZADO DO SERVIDOR (Cross-Device Real-Time Store)
@@ -35,18 +93,18 @@ const DEFAULT_CAMPAIGN = {
   featured: true
 };
 
-function computeAuthoritativeAmount(ticketCount: number, campaign: any): number {
-  const basePrice = Number(campaign?.price_per_ticket ?? 30.00);
-  const bulkPrice = Number(campaign?.bulk_price_per_ticket ?? 20.00);
-  const bulkMinExclusive = Number(campaign?.bulk_min_exclusive ?? 5);
-  const unitPrice = ticketCount > bulkMinExclusive ? bulkPrice : basePrice;
-  return Number((ticketCount * unitPrice).toFixed(2));
+interface AdminAuthRecord {
+  username: string;
+  salt: string;
+  hash: string;
+  claimedAt: string;
 }
 
 interface ServerStore {
   campaigns: any[];
   orders: any[];
   tickets: any[];
+  adminAuth?: AdminAuthRecord | null;
   lastUpdated: number;
 }
 
@@ -58,7 +116,6 @@ function loadStore(): ServerStore {
     if (fs.existsSync(STORE_FILE)) {
       const raw = fs.readFileSync(STORE_FILE, 'utf-8');
       const parsed = JSON.parse(raw);
-      // Ensure campaign has R$ 30,00 (R$ 20,00 above 5 numbers) pricing and 1000 tickets
       if (Array.isArray(parsed.campaigns)) {
         const camp = parsed.campaigns.find((c: any) => c.id === 'camp_part_negra');
         if (camp) {
@@ -75,6 +132,7 @@ function loadStore(): ServerStore {
         campaigns: parsed.campaigns || [DEFAULT_CAMPAIGN],
         orders: parsed.orders || [],
         tickets: parsed.tickets || [],
+        adminAuth: parsed.adminAuth || null,
         lastUpdated: parsed.lastUpdated || Date.now()
       };
     }
@@ -86,26 +144,159 @@ function loadStore(): ServerStore {
     campaigns: [DEFAULT_CAMPAIGN],
     orders: [],
     tickets: [],
+    adminAuth: null,
     lastUpdated: Date.now()
   };
   saveStore(initialStore);
   return initialStore;
 }
 
-function saveStore(store: ServerStore) {
+function saveStore(storeData: ServerStore) {
   try {
     if (!fs.existsSync(STORE_DIR)) {
       fs.mkdirSync(STORE_DIR, { recursive: true });
     }
-    store.lastUpdated = Date.now();
-    fs.writeFileSync(STORE_FILE, JSON.stringify(store, null, 2), 'utf-8');
+    storeData.lastUpdated = Date.now();
+    fs.writeFileSync(STORE_FILE, JSON.stringify(storeData, null, 2), 'utf-8');
   } catch (err) {
     console.error('[Store] Erro ao salvar arquivo local:', err);
   }
 }
 
-// In-memory reference for high-throughput responses
 const store: ServerStore = loadStore();
+
+// =========================================================================
+// 1B. AUTENTICAÇÃO SEGURA DO PAINEL ADMIN (Servidor + Bearer em Memória)
+// =========================================================================
+const adminSessions = new Map<string, { username: string; expiresAt: number }>();
+const ADMIN_SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
+
+function hashPasscode(passcode: string, salt?: string): { salt: string; hash: string } {
+  const usedSalt = salt || crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(passcode, usedSalt, 64).toString('hex');
+  return { salt: usedSalt, hash: derived };
+}
+
+function constantTimeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf-8');
+  const bufB = Buffer.from(b, 'utf-8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function issueAdminToken(username: string): string {
+  const token = crypto.randomBytes(32).toString('hex');
+  adminSessions.set(token, {
+    username,
+    expiresAt: Date.now() + ADMIN_SESSION_TTL_MS
+  });
+  return token;
+}
+
+function requireAdminAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ status: 'error', message: 'Autenticação administrativa necessária.' });
+  }
+  const token = authHeader.slice('Bearer '.length).trim();
+  const session = adminSessions.get(token);
+  if (!session || session.expiresAt < Date.now()) {
+    if (session) adminSessions.delete(token);
+    return res.status(401).json({ status: 'error', message: 'Sessão administrativa expirada ou inválida.' });
+  }
+  (req as any).adminUser = session.username;
+  next();
+}
+
+app.get('/api/admin/auth-status', (_req, res) => {
+  const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
+  const configured = Boolean(envPasscode || store.adminAuth);
+  return res.status(200).json({
+    status: 'success',
+    configured,
+    mode: envPasscode ? 'env' : store.adminAuth ? 'claimed' : 'claim_required'
+  });
+});
+
+app.post('/api/admin/claim', (req, res) => {
+  const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
+  if (envPasscode || store.adminAuth) {
+    return res.status(409).json({
+      status: 'error',
+      message: 'A senha de administrador já foi configurada. Faça login normalmente.'
+    });
+  }
+
+  const username = String(req.body?.username || 'Admin').trim().slice(0, 40) || 'Admin';
+  const password = String(req.body?.password || '').trim();
+  if (password.length < 6) {
+    return res.status(400).json({
+      status: 'error',
+      message: 'A senha deve ter pelo menos 6 caracteres.'
+    });
+  }
+
+  const { salt, hash } = hashPasscode(password);
+  store.adminAuth = {
+    username,
+    salt,
+    hash,
+    claimedAt: new Date().toISOString()
+  };
+  saveStore(store);
+
+  const token = issueAdminToken(username);
+  return res.status(200).json({
+    status: 'success',
+    token,
+    username
+  });
+});
+
+app.post('/api/admin/login', (req, res) => {
+  const username = String(req.body?.username || 'Admin').trim();
+  const password = String(req.body?.password || '').trim();
+  const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
+
+  if (!password) {
+    return res.status(400).json({ status: 'error', message: 'Informe a senha de acesso.' });
+  }
+
+  // Env passcode always takes precedence over claimed fallback hash
+  if (envPasscode) {
+    if (!constantTimeStringEqual(password, envPasscode)) {
+      return res.status(401).json({ status: 'error', message: 'Credenciais inválidas.' });
+    }
+    const token = issueAdminToken(username || 'Admin');
+    return res.status(200).json({ status: 'success', token, username: username || 'Admin' });
+  }
+
+  if (!store.adminAuth) {
+    return res.status(409).json({
+      status: 'error',
+      message: 'Administrador ainda não configurado. Defina a senha inicial primeiro.'
+    });
+  }
+
+  const candidate = hashPasscode(password, store.adminAuth.salt);
+  const hashMatches = constantTimeStringEqual(candidate.hash, store.adminAuth.hash);
+  const userMatches = !username || store.adminAuth.username.toLowerCase() === username.toLowerCase();
+
+  if (!hashMatches || !userMatches) {
+    return res.status(401).json({ status: 'error', message: 'Login ou senha incorretos.' });
+  }
+
+  const token = issueAdminToken(store.adminAuth.username);
+  return res.status(200).json({ status: 'success', token, username: store.adminAuth.username });
+});
+
+app.post('/api/admin/logout', (req, res) => {
+  const authHeader = req.headers.authorization || '';
+  if (authHeader.startsWith('Bearer ')) {
+    adminSessions.delete(authHeader.slice('Bearer '.length).trim());
+  }
+  return res.status(200).json({ status: 'success' });
+});
 
 // =========================================================================
 // 2. SERVER-SENT EVENTS (SSE): Transmissão em Tempo Real para Todos os Aparelhos
@@ -161,9 +352,92 @@ function getPublicState() {
     reservedNumbers: reservedArray,
     totalTickets: total,
     soldCount: soldArray.length,
-    availableCount: Math.max(0, total - soldArray.length),
+    availableCount: Math.max(0, total - soldArray.length - reservedArray.length),
     lastUpdated: store.lastUpdated
   };
+}
+
+/**
+ * Helper: Synchronizes an order & its tickets based on an authoritative Mercado Pago Payment response.
+ */
+function syncOrderWithMpPayment(
+  orderIndex: number,
+  mpPayment: {
+    id?: string | number;
+    status?: string;
+    status_detail?: string;
+    transaction_amount?: number;
+    payment_method_id?: string;
+    date_approved?: string;
+    point_of_interaction?: any;
+  }
+) {
+  const order = store.orders[orderIndex];
+  const mpStatus = String(mpPayment.status || 'pending').toLowerCase();
+  const mappedOrderStatus = mapMpStatusToOrderStatus(mpStatus);
+  const nowIso = new Date().toISOString();
+  const paidAt = mappedOrderStatus === 'paid' ? (mpPayment.date_approved || order.paidAt || nowIso) : order.paidAt;
+  const qrData = mpPayment.point_of_interaction?.transaction_data;
+
+  const updatedOrder = {
+    ...order,
+    status: mappedOrderStatus,
+    mp_status: mpStatus,
+    mp_status_detail: mpPayment.status_detail || order.mp_status_detail || '',
+    payment_method_id: mpPayment.payment_method_id || order.payment_method_id || '',
+    paymentId: mpPayment.id ? String(mpPayment.id) : order.paymentId,
+    pix_payment_id: mpPayment.id ? String(mpPayment.id) : order.pix_payment_id,
+    pix_code: qrData?.qr_code || order.pix_code,
+    paidAt,
+    paymentDetails: {
+      method: mpPayment.payment_method_id || 'mercadopago',
+      amount: Number(mpPayment.transaction_amount ?? order.total_amount)
+    }
+  };
+
+  store.orders[orderIndex] = updatedOrder;
+
+  if (Array.isArray(order.selected_numbers)) {
+    if (mappedOrderStatus === 'paid') {
+      order.selected_numbers.forEach((num: number) => {
+        const tIndex = store.tickets.findIndex((t) => Number(t.number) === Number(num));
+        const ticketData = {
+          id: `t_${num}`,
+          campaign_id: order.campaign_id || 'camp_part_negra',
+          number: Number(num),
+          status: 'paid',
+          buyer_id: order.buyer_phone,
+          buyer_name: order.buyer_name,
+          order_id: order.id,
+          updatedAt: paidAt || nowIso
+        };
+        if (tIndex >= 0) store.tickets[tIndex] = ticketData;
+        else store.tickets.push(ticketData);
+      });
+    } else if (mappedOrderStatus === 'rejected' || mappedOrderStatus === 'expired') {
+      // Release tickets held by this failed/cancelled/refunded order so others can pick them
+      store.tickets = store.tickets.filter((t) => t.order_id !== order.id);
+    } else {
+      // Pending: keep reserved
+      order.selected_numbers.forEach((num: number) => {
+        const tIndex = store.tickets.findIndex((t) => Number(t.number) === Number(num));
+        if (tIndex < 0) {
+          store.tickets.push({
+            id: `t_${num}`,
+            campaign_id: order.campaign_id || 'camp_part_negra',
+            number: Number(num),
+            status: 'reserved',
+            buyer_id: order.buyer_phone,
+            buyer_name: order.buyer_name,
+            order_id: order.id,
+            updatedAt: nowIso
+          });
+        }
+      });
+    }
+  }
+
+  return updatedOrder;
 }
 
 // Endpoint SSE: Cada aparelho/computador conecta aqui para receber atualizações na hora
@@ -173,7 +447,6 @@ app.get('/api/events', (req, res) => {
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders?.();
 
-  // Envia estado inicial imediato
   const initialPayload = JSON.stringify({
     type: 'initial_state',
     state: getPublicState(),
@@ -183,7 +456,6 @@ app.get('/api/events', (req, res) => {
 
   sseClients.add(res);
 
-  // Heartbeat a cada 25 segundos para manter a conexão ativa
   const heartbeat = setInterval(() => {
     try {
       res.write(': heartbeat\n\n');
@@ -208,67 +480,516 @@ app.get('/api/state', (_req, res) => {
 });
 
 // =========================================================================
-// 3. INTEGRAÇÃO MERCADO PAGO SDK (Credenciais Oficiais)
+// 3. MERCADO PAGO CHECKOUT BRICKS — ROTAS DE CONFIGURAÇÃO E PAGAMENTO
 // =========================================================================
-const mpClient = new MercadoPagoConfig({
-  accessToken: process.env.MERCADO_PAGO_ACCESS_TOKEN || 'APP_USR-6761223417522680-102623-72e09b6bce2ebb4cad340a0b008979e7-327248121',
-  options: { timeout: 10000 }
+
+// Public safe config (NEVER returns MP_ACCESS_TOKEN or MP_WEBHOOK_SECRET)
+app.get('/api/mp/config', (_req, res) => {
+  const cfg = getMpRuntimeConfig();
+  return res.status(200).json({
+    status: 'success',
+    environment: cfg.environment,
+    publicKey: cfg.publicKey,
+    hasPublicKey: Boolean(cfg.publicKey),
+    hasAccessToken: Boolean(cfg.accessToken),
+    hasWebhookSecret: Boolean(cfg.webhookSecret),
+    configured: Boolean(cfg.publicKey && cfg.accessToken),
+    siteUrl: cfg.siteUrl,
+    webhookUrl: cfg.webhookUrl
+  });
 });
 
-const payment = new Payment(mpClient);
+// Admin-only payment configuration inspection (status + non-secret metadata only)
+app.get('/api/mp/admin-config', requireAdminAuth, (_req, res) => {
+  const cfg = getMpRuntimeConfig();
+  const maskedPublicKey = cfg.publicKey
+    ? `${cfg.publicKey.slice(0, 12)}...${cfg.publicKey.slice(-4)}`
+    : '';
 
-// Salvar / Criar Pedido Centrado no Servidor (visível em todos os aparelhos)
+  return res.status(200).json({
+    status: 'success',
+    environment: cfg.environment,
+    siteUrl: cfg.siteUrl,
+    webhookUrl: cfg.webhookUrl,
+    fields: {
+      MP_ENVIRONMENT: {
+        configured: true,
+        value: cfg.environment,
+        scope: 'backend_and_frontend'
+      },
+      MP_PUBLIC_KEY: {
+        configured: Boolean(cfg.publicKey),
+        preview: maskedPublicKey,
+        scope: 'frontend_public'
+      },
+      MP_ACCESS_TOKEN: {
+        configured: Boolean(cfg.accessToken),
+        scope: 'backend_secret_only'
+      },
+      MP_WEBHOOK_SECRET: {
+        configured: Boolean(cfg.webhookSecret),
+        scope: 'backend_secret_only'
+      },
+      SITE_URL: {
+        configured: Boolean(process.env.SITE_URL || process.env.APP_URL),
+        value: cfg.siteUrl,
+        scope: 'backend_webhook'
+      }
+    }
+  });
+});
+
+// Admin-only Mercado Pago connectivity check (runs purely on the server)
+app.post('/api/mp/test-connection', requireAdminAuth, async (_req, res) => {
+  const mp = createMercadoPagoPaymentClient();
+  if (!mp) {
+    return res.status(400).json({
+      status: 'error',
+      message: 'MP_ACCESS_TOKEN não configurado nas variáveis de ambiente do servidor.'
+    });
+  }
+
+  try {
+    const me = await mp.user.get();
+    return res.status(200).json({
+      status: 'success',
+      environment: mp.config.environment,
+      account: {
+        id: me.id,
+        nickname: me.nickname,
+        site_id: me.site_id,
+        email: me.email
+      }
+    });
+  } catch (err: any) {
+    return res.status(400).json({
+      status: 'error',
+      message: err?.message || 'Não foi possível validar o MP_ACCESS_TOKEN junto à API do Mercado Pago.'
+    });
+  }
+});
+
+// -------------------------------------------------------------------------
+// ROTA 1: POST /api/mp/process-payment
+// Recebe formData do Payment Brick + orderId + dados do cliente,
+// calcula transaction_amount no backend, envia X-Idempotency-Key (UUID),
+// salva payment_id e status no store, e retorna id, status e status_detail.
+// -------------------------------------------------------------------------
+app.post('/api/mp/process-payment', async (req, res) => {
+  try {
+    const mp = createMercadoPagoPaymentClient();
+    if (!mp) {
+      return res.status(503).json({
+        status: 'error',
+        message: 'Gateway Mercado Pago não configurado no servidor (MP_ACCESS_TOKEN ausente).'
+      });
+    }
+
+    const { formData, orderId, payer } = req.body || {};
+    if (!formData || typeof formData !== 'object') {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Payload do Payment Brick (formData) ausente ou inválido.'
+      });
+    }
+
+    if (!orderId || typeof orderId !== 'string') {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Identificador do pedido (orderId) é obrigatório.'
+      });
+    }
+
+    const orderIndex = store.orders.findIndex((o) => o.id === orderId);
+    if (orderIndex < 0) {
+      return res.status(404).json({
+        status: 'error',
+        message: 'Pedido não encontrado no servidor. Atualize a página e tente novamente.'
+      });
+    }
+
+    const order = store.orders[orderIndex];
+    if (order.status === 'paid') {
+      return res.status(200).json({
+        status: 'success',
+        id: String(order.paymentId || order.pix_payment_id || ''),
+        payment_id: String(order.paymentId || order.pix_payment_id || ''),
+        payment_status: 'approved',
+        status_detail: 'accredited',
+        transaction_amount: order.total_amount,
+        order_id: order.id,
+        order_status: 'paid'
+      });
+    }
+
+    const activeCampaign =
+      store.campaigns.find((c: any) => c.id === order.campaign_id) ||
+      store.campaigns[0] ||
+      DEFAULT_CAMPAIGN;
+
+    const ticketCount = Array.isArray(order.selected_numbers) ? order.selected_numbers.length : 0;
+    if (ticketCount <= 0) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'O pedido não possui números selecionados válidos.'
+      });
+    }
+
+    // VALOR CALCULADO EXCLUSIVAMENTE NO BACKEND (1 a 5 = R$ 30,00 | acima de 5 = R$ 20,00 cada)
+    const authoritativePricing = computeAuthoritativePricing(ticketCount, activeCampaign);
+    const authoritativeAmount = authoritativePricing.totalAmount;
+
+    // X-Idempotency-Key obrigatório com UUID único por tentativa
+    const idempotencyKey = resolveIdempotencyKey(
+      req.headers['x-idempotency-key'] || req.body?.idempotencyKey
+    );
+
+    const paymentMethodId = String(formData.payment_method_id || '').trim();
+    if (!paymentMethodId) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Método de pagamento (payment_method_id) não informado.'
+      });
+    }
+
+    // Dados do pagador combinando Brick + dados validados do pedido
+    const rawName = String(payer?.name || order.buyer_name || 'Participante').trim();
+    const nameParts = rawName.split(/\s+/).filter(Boolean);
+    const firstName = String(formData.payer?.first_name || nameParts[0] || 'Participante').slice(0, 60);
+    const lastName = String(formData.payer?.last_name || nameParts.slice(1).join(' ') || 'Rifa').slice(0, 60);
+    const payerEmail = String(formData.payer?.email || payer?.email || order.buyer_email || '').trim();
+    const rawCpf = String(
+      formData.payer?.identification?.number || payer?.cpf || order.buyer_cpf || ''
+    ).replace(/\D/g, '');
+    const idType = String(formData.payer?.identification?.type || 'CPF').toUpperCase();
+
+    if (!payerEmail || !payerEmail.includes('@')) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'E-mail válido do comprador é obrigatório para processar o pagamento.'
+      });
+    }
+
+    const paymentBody: Record<string, any> = {
+      transaction_amount: authoritativeAmount,
+      payment_method_id: paymentMethodId,
+      description: `${activeCampaign.title} - Pedido #${order.id.slice(-6).toUpperCase()} (${ticketCount} cota${ticketCount > 1 ? 's' : ''})`.slice(0, 120),
+      external_reference: order.id,
+      payer: {
+        email: payerEmail,
+        first_name: firstName,
+        last_name: lastName,
+        ...(rawCpf
+          ? {
+              identification: {
+                type: idType,
+                number: rawCpf
+              }
+            }
+          : {})
+      },
+      metadata: {
+        order_id: order.id,
+        campaign_id: activeCampaign.id,
+        numeros: order.selected_numbers
+      }
+    };
+
+    // Campos opcionais de Cartão de Crédito / Débito vindos do Payment Brick
+    if (formData.token && typeof formData.token === 'string') {
+      paymentBody.token = formData.token;
+    }
+    if (formData.installments !== undefined && formData.installments !== null) {
+      const installmentsNum = Math.max(1, Math.min(24, Math.floor(Number(formData.installments))));
+      if (Number.isFinite(installmentsNum)) {
+        paymentBody.installments = installmentsNum;
+      }
+    }
+    if (formData.issuer_id !== undefined && formData.issuer_id !== null && String(formData.issuer_id).trim() !== '') {
+      paymentBody.issuer_id = formData.issuer_id;
+    }
+
+    // Expiração de 15 min para pagamentos Pix
+    if (paymentMethodId === 'pix') {
+      paymentBody.date_of_expiration = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    }
+
+    // Envia notification_url apenas se SITE_URL for público (Mercado Pago rejeita localhost)
+    if (isPublicNotificationUrl(mp.config.webhookUrl)) {
+      paymentBody.notification_url = mp.config.webhookUrl;
+    }
+
+    const mpResponse = await mp.payment.create({
+      body: paymentBody,
+      requestOptions: { idempotencyKey }
+    });
+
+    const updatedOrder = syncOrderWithMpPayment(orderIndex, mpResponse);
+    saveStore(store);
+    broadcastStoreUpdate('mp_payment_processed', {
+      orderId: updatedOrder.id,
+      paymentId: String(mpResponse.id),
+      mpStatus: mpResponse.status
+    });
+
+    return res.status(200).json({
+      status: 'success',
+      id: String(mpResponse.id),
+      payment_id: String(mpResponse.id),
+      payment_status: mpResponse.status || 'pending',
+      status_detail: mpResponse.status_detail || '',
+      transaction_amount: Number(mpResponse.transaction_amount ?? authoritativeAmount),
+      pricing: authoritativePricing,
+      payment_method_id: mpResponse.payment_method_id || paymentMethodId,
+      order_id: updatedOrder.id,
+      order_status: updatedOrder.status,
+      idempotency_key: idempotencyKey
+    });
+  } catch (error: any) {
+    console.error('[MP Process Payment] Erro:', error?.message || error);
+    const mpCause = Array.isArray(error?.cause) && error.cause[0]?.description
+      ? error.cause[0].description
+      : null;
+    const statusCode = Number(error?.status) >= 400 && Number(error?.status) < 500 ? Number(error.status) : 500;
+    return res.status(statusCode).json({
+      status: 'error',
+      message: mpCause || error?.message || 'Falha ao processar o pagamento no Mercado Pago.'
+    });
+  }
+});
+
+// -------------------------------------------------------------------------
+// ROTA 2: POST /api/mp/webhook
+// Valida assinatura HMAC-SHA256 `x-signature` usando MP_WEBHOOK_SECRET,
+// consulta o status real na API do Mercado Pago e atualiza o pedido.
+// -------------------------------------------------------------------------
+app.post('/api/mp/webhook', async (req, res) => {
+  try {
+    const cfg = getMpRuntimeConfig();
+    if (!cfg.webhookSecret) {
+      console.warn('[MP Webhook] MP_WEBHOOK_SECRET não configurado — rejeitando notificação não verificada.');
+      return res.status(503).json({
+        status: 'error',
+        message: 'MP_WEBHOOK_SECRET não configurado no servidor.'
+      });
+    }
+
+    const queryDataId = req.query?.['data.id'] || req.query?.id;
+    const bodyDataId = req.body?.data?.id;
+    const dataId = (queryDataId ?? bodyDataId ?? '') as string;
+
+    const sigCheck = verifyMercadoPagoWebhookSignature({
+      xSignature: req.headers['x-signature'],
+      xRequestId: req.headers['x-request-id'],
+      dataId,
+      webhookSecret: cfg.webhookSecret
+    });
+
+    if (!sigCheck.valid) {
+      console.warn('[MP Webhook] Assinatura inválida:', sigCheck.reason);
+      return res.status(401).json({
+        status: 'error',
+        message: 'Assinatura do webhook inválida.'
+      });
+    }
+
+    const eventType = String(req.body?.type || req.query?.topic || req.query?.type || '').toLowerCase();
+    const action = String(req.body?.action || '').toLowerCase();
+    const isPaymentEvent = eventType === 'payment' || action.startsWith('payment.');
+
+    if (isPaymentEvent && dataId) {
+      const mp = createMercadoPagoPaymentClient();
+      if (mp) {
+        try {
+          const mpPayment = await mp.payment.get({ id: String(dataId) });
+          const orderIndex = store.orders.findIndex(
+            (o) =>
+              String(o.paymentId) === String(mpPayment.id) ||
+              String(o.pix_payment_id) === String(mpPayment.id) ||
+              (mpPayment.external_reference && o.id === String(mpPayment.external_reference))
+          );
+
+          if (orderIndex >= 0) {
+            const updatedOrder = syncOrderWithMpPayment(orderIndex, mpPayment);
+            saveStore(store);
+            broadcastStoreUpdate('mp_webhook_updated', {
+              orderId: updatedOrder.id,
+              paymentId: String(mpPayment.id),
+              mpStatus: mpPayment.status
+            });
+          }
+        } catch (mpErr: any) {
+          console.error('[MP Webhook] Falha ao consultar pagamento na API:', mpErr?.message || mpErr);
+        }
+      }
+    }
+
+    return res.status(200).json({ received: true });
+  } catch (err: any) {
+    console.error('[MP Webhook] Erro inesperado:', err?.message || err);
+    return res.status(500).json({ status: 'error', message: 'Erro interno ao processar webhook.' });
+  }
+});
+
+// -------------------------------------------------------------------------
+// ROTA 3: GET /api/mp/payment-status/:paymentId
+// Consulta o status real do pagamento na API do Mercado Pago e sincroniza.
+// -------------------------------------------------------------------------
+app.get('/api/mp/payment-status/:paymentId', async (req, res) => {
+  try {
+    const paymentId = String(req.params.paymentId || '').trim();
+    if (!paymentId || !/^[a-zA-Z0-9_-]{1,64}$/.test(paymentId)) {
+      return res.status(400).json({ status: 'error', message: 'ID de pagamento inválido.' });
+    }
+
+    const mp = createMercadoPagoPaymentClient();
+    if (!mp) {
+      return res.status(503).json({
+        status: 'error',
+        message: 'MP_ACCESS_TOKEN não configurado no servidor.'
+      });
+    }
+
+    const mpPayment = await mp.payment.get({ id: paymentId });
+    const mpStatus = String(mpPayment.status || 'pending').toLowerCase();
+    const isApproved = mpStatus === 'approved';
+
+    const orderIndex = store.orders.findIndex(
+      (o) =>
+        String(o.paymentId) === String(mpPayment.id) ||
+        String(o.pix_payment_id) === String(mpPayment.id) ||
+        (mpPayment.external_reference && o.id === String(mpPayment.external_reference))
+    );
+
+    let matchedOrderId: string | null = null;
+    if (orderIndex >= 0) {
+      const prevStatus = store.orders[orderIndex].status;
+      const prevMpStatus = store.orders[orderIndex].mp_status;
+      const updatedOrder = syncOrderWithMpPayment(orderIndex, mpPayment);
+      matchedOrderId = updatedOrder.id;
+
+      if (prevStatus !== updatedOrder.status || prevMpStatus !== updatedOrder.mp_status) {
+        saveStore(store);
+        broadcastStoreUpdate('mp_payment_status_changed', {
+          orderId: updatedOrder.id,
+          paymentId: String(mpPayment.id),
+          mpStatus
+        });
+      }
+    }
+
+    return res.status(200).json({
+      status: 'success',
+      id: String(mpPayment.id),
+      payment_id: String(mpPayment.id),
+      payment_status: mpStatus,
+      status_detail: mpPayment.status_detail || '',
+      is_approved: isApproved,
+      transaction_amount: Number(mpPayment.transaction_amount || 0),
+      date_approved: mpPayment.date_approved || null,
+      payment_method_id: mpPayment.payment_method_id || '',
+      order_id: matchedOrderId
+    });
+  } catch (error: any) {
+    console.error('[MP Payment Status] Erro:', error?.message || error);
+    const statusCode = Number(error?.status) >= 400 && Number(error?.status) < 500 ? Number(error.status) : 500;
+    return res.status(statusCode).json({
+      status: 'error',
+      message: error?.message || 'Erro ao consultar status do pagamento.'
+    });
+  }
+});
+
+// =========================================================================
+// 4. PEDIDOS E SINCRONIZAÇÃO CENTRALIZADA DA RIFA
+// =========================================================================
+
+// Salvar / Criar Pedido Centrado no Servidor (com cálculo autoritativo e bloqueio de conflitos)
 app.post('/api/orders', (req, res) => {
   try {
     const orderData = req.body;
-    if (!orderData || !orderData.selected_numbers || !orderData.buyer_name) {
+    if (!orderData || !Array.isArray(orderData.selected_numbers) || orderData.selected_numbers.length === 0 || !orderData.buyer_name) {
       return res.status(400).json({ status: 'error', message: 'Dados incompletos do pedido.' });
     }
 
-    const orderId = orderData.id || ('ORD-' + Date.now().toString(36) + '-' + Math.random().toString(36).substring(2, 6));
-    const activeCampaign = store.campaigns.find((c: any) => c.id === (orderData.campaign_id || 'camp_part_negra')) || store.campaigns[0] || DEFAULT_CAMPAIGN;
-    const ticketCount = Array.isArray(orderData.selected_numbers) ? orderData.selected_numbers.length : 0;
-    const authoritativeTotal = ticketCount > 0
-      ? computeAuthoritativeAmount(ticketCount, activeCampaign)
-      : Number(Number(orderData.total_amount || 0).toFixed(2));
+    const cleanNumbers: number[] = Array.from(
+      new Set<number>(
+        orderData.selected_numbers
+          .map((n: any) => Math.floor(Number(n)))
+          .filter((n: number) => Number.isFinite(n) && n >= 1)
+      )
+    ).sort((a, b) => a - b);
+
+    const activeCampaign =
+      store.campaigns.find((c: any) => c.id === (orderData.campaign_id || 'camp_part_negra')) ||
+      store.campaigns[0] ||
+      DEFAULT_CAMPAIGN;
+
+    const maxTicket = Number(activeCampaign.total_tickets || 1000);
+    if (cleanNumbers.length === 0 || cleanNumbers.some((n) => n < 1 || n > maxTicket)) {
+      return res.status(400).json({ status: 'error', message: 'Números selecionados fora do intervalo válido.' });
+    }
+
+    const orderId = orderData.id || ('ord_' + crypto.randomBytes(5).toString('hex'));
+
+    // Conflict check against paid or reserved tickets belonging to another order
+    const conflictingNumber = cleanNumbers.find((num) =>
+      store.tickets.some(
+        (t) =>
+          Number(t.number) === num &&
+          (t.status === 'paid' || t.status === 'reserved') &&
+          t.order_id !== orderId
+      )
+    );
+
+    if (conflictingNumber !== undefined) {
+      return res.status(409).json({
+        status: 'error',
+        message: `O número ${conflictingNumber} já foi escolhido por outro participante.`
+      });
+    }
+
+    const authoritativePricing = computeAuthoritativePricing(cleanNumbers.length, activeCampaign);
 
     const newOrder = {
-      ...orderData,
       id: orderId,
-      total_amount: authoritativeTotal,
-      status: orderData.status || 'pending',
+      campaign_id: activeCampaign.id,
+      buyer_name: String(orderData.buyer_name).trim().slice(0, 120),
+      buyer_phone: String(orderData.buyer_phone || '').trim().slice(0, 30),
+      buyer_cpf: String(orderData.buyer_cpf || '').replace(/\D/g, '').slice(0, 11),
+      buyer_email: String(orderData.buyer_email || '').trim().slice(0, 120),
+      selected_numbers: cleanNumbers,
+      unit_price: authoritativePricing.unitPrice,
+      regular_total: authoritativePricing.regularTotal,
+      discount_amount: authoritativePricing.discountAmount,
+      has_bulk_discount: authoritativePricing.hasBulkDiscount,
+      total_amount: authoritativePricing.totalAmount,
+      status: 'pending',
       createdAt: orderData.createdAt || new Date().toISOString()
     };
 
-    // Remove duplicates if existing
-    const existingIndex = store.orders.findIndex(o => o.id === orderId);
+    const existingIndex = store.orders.findIndex((o) => o.id === orderId);
     if (existingIndex >= 0) {
-      store.orders[existingIndex] = newOrder;
+      store.orders[existingIndex] = { ...store.orders[existingIndex], ...newOrder };
     } else {
       store.orders.unshift(newOrder);
     }
 
-    // Marca tickets como reservados temporariamente
-    if (Array.isArray(newOrder.selected_numbers)) {
-      newOrder.selected_numbers.forEach((num: number) => {
-        const tIndex = store.tickets.findIndex(t => t.number === num);
-        const tData = {
-          id: `t_${num}`,
-          campaign_id: newOrder.campaign_id || 'camp_part_negra',
-          number: num,
-          status: newOrder.status === 'paid' ? 'paid' : 'reserved',
-          buyer_id: newOrder.buyer_phone,
-          buyer_name: newOrder.buyer_name,
-          order_id: orderId,
-          updatedAt: new Date().toISOString()
-        };
-        if (tIndex >= 0) {
-          store.tickets[tIndex] = tData;
-        } else {
-          store.tickets.push(tData);
-        }
-      });
-    }
+    cleanNumbers.forEach((num) => {
+      const tIndex = store.tickets.findIndex((t) => Number(t.number) === num);
+      const tData = {
+        id: `t_${num}`,
+        campaign_id: activeCampaign.id,
+        number: num,
+        status: 'reserved',
+        buyer_id: newOrder.buyer_phone,
+        buyer_name: newOrder.buyer_name,
+        order_id: orderId,
+        updatedAt: new Date().toISOString()
+      };
+      if (tIndex >= 0) store.tickets[tIndex] = tData;
+      else store.tickets.push(tData);
+    });
 
     saveStore(store);
     broadcastStoreUpdate('order_created', { orderId });
@@ -280,67 +1001,43 @@ app.post('/api/orders', (req, res) => {
   }
 });
 
-// Baixa Centralizada de Pedido Pago
-app.post('/api/mark-paid', (req, res) => {
+// Baixa Manual de Pedido Pago (Exclusivo Admin autenticado)
+app.post('/api/mark-paid', requireAdminAuth, (req, res) => {
   try {
-    const { orderId, paymentId, paymentDetails } = req.body;
+    const { orderId, paymentId, paymentDetails } = req.body || {};
     if (!orderId && !paymentId) {
       return res.status(400).json({ status: 'error', message: 'Identificador do pedido ou pagamento ausente.' });
     }
 
     const orderIndex = store.orders.findIndex(
-      o => o.id === orderId || (paymentId && (o.pix_payment_id === paymentId || o.paymentId === paymentId))
+      (o) => o.id === orderId || (paymentId && (o.pix_payment_id === paymentId || o.paymentId === paymentId))
     );
 
     if (orderIndex < 0) {
       return res.status(404).json({ status: 'error', message: 'Pedido não encontrado.' });
     }
 
-    const order = store.orders[orderIndex];
-    const paidAt = new Date().toISOString();
-
-    store.orders[orderIndex] = {
-      ...order,
-      status: 'paid',
-      paidAt,
-      paymentId: paymentId || order.paymentId || ('MP-' + Date.now()),
-      paymentDetails: paymentDetails || { method: 'pix', amount: order.total_amount }
-    };
-
-    // Marca as cotas como vendidas
-    if (Array.isArray(order.selected_numbers)) {
-      order.selected_numbers.forEach((num: number) => {
-        const tIndex = store.tickets.findIndex(t => t.number === num);
-        const ticketData = {
-          id: `t_${num}`,
-          campaign_id: order.campaign_id || 'camp_part_negra',
-          number: num,
-          status: 'paid',
-          buyer_id: order.buyer_phone,
-          buyer_name: order.buyer_name,
-          order_id: order.id,
-          updatedAt: paidAt
-        };
-        if (tIndex >= 0) {
-          store.tickets[tIndex] = ticketData;
-        } else {
-          store.tickets.push(ticketData);
-        }
-      });
-    }
+    const updatedOrder = syncOrderWithMpPayment(orderIndex, {
+      id: paymentId || store.orders[orderIndex].paymentId || `ADMIN-${Date.now()}`,
+      status: 'approved',
+      status_detail: 'accredited',
+      transaction_amount: paymentDetails?.amount ?? store.orders[orderIndex].total_amount,
+      payment_method_id: paymentDetails?.method || 'pix',
+      date_approved: new Date().toISOString()
+    });
 
     saveStore(store);
-    broadcastStoreUpdate('order_paid', { orderId: order.id, numbers: order.selected_numbers });
+    broadcastStoreUpdate('order_paid', { orderId: updatedOrder.id, numbers: updatedOrder.selected_numbers });
 
-    return res.status(200).json({ status: 'success', order: store.orders[orderIndex] });
+    return res.status(200).json({ status: 'success', order: updatedOrder });
   } catch (err: any) {
     console.error('Erro ao dar baixa centralizada:', err);
     return res.status(500).json({ status: 'error', message: err?.message });
   }
 });
 
-// Zerar / Restaurar Compras (Admin)
-app.post('/api/reset-purchases', (_req, res) => {
+// Zerar / Restaurar Compras (Exclusivo Admin autenticado)
+app.post('/api/reset-purchases', requireAdminAuth, (_req, res) => {
   try {
     store.orders = [];
     store.tickets = [];
@@ -352,163 +1049,31 @@ app.post('/api/reset-purchases', (_req, res) => {
   }
 });
 
-// Gerar Cobrança Pix no Mercado Pago
-app.post('/api/pix-rifa', async (req, res) => {
-  try {
-    const {
-      valor_total,
-      numeros_selecionados,
-      comprador_nome,
-      comprador_email,
-      comprador_cpf,
-      comprador_telefone,
-      descricao_rifa,
-      order_id
-    } = req.body;
-
-    if (!valor_total || !numeros_selecionados || !comprador_email || !comprador_cpf) {
-      return res.status(400).json({ 
-        status: 'error', 
-        message: 'Parâmetros obrigatórios ausentes.' 
-      });
-    }
-
-    const cleanCpfDigits = String(comprador_cpf).replace(/\D/g, '');
-    const cleanPhoneDigits = comprador_telefone ? String(comprador_telefone).replace(/\D/g, '') : '';
-    const cotasStr = Array.isArray(numeros_selecionados) 
-      ? numeros_selecionados.join(', ') 
-      : String(numeros_selecionados);
-
-    const names = (comprador_nome || 'Cliente').trim().split(' ');
-    const firstName = names[0] || 'Cliente';
-    const lastName = names.slice(1).join(' ') || 'Participante';
-
-    const expirationDate = new Date(Date.now() + 15 * 60 * 1000).toISOString();
-    const activeCampaign = store.campaigns[0] || DEFAULT_CAMPAIGN;
-    const computedAmount = Array.isArray(numeros_selecionados) && numeros_selecionados.length > 0
-      ? computeAuthoritativeAmount(numeros_selecionados.length, activeCampaign)
-      : Number(Number(valor_total).toFixed(2));
-
-    const paymentBody = {
-      transaction_amount: computedAmount,
-      description: `${descricao_rifa || 'Rifa GPN'} - Bilhetes: [${cotasStr}]`.slice(0, 100),
-      payment_method_id: 'pix',
-      date_of_expiration: expirationDate,
-      payer: {
-        email: comprador_email.trim(),
-        first_name: firstName,
-        last_name: lastName,
-        identification: {
-          type: 'CPF',
-          number: cleanCpfDigits
-        }
-      },
-      metadata: {
-        numeros: numeros_selecionados,
-        telefone: cleanPhoneDigits,
-        order_id: order_id || null
-      }
-    };
-
-    const mpResponse = await payment.create({ body: paymentBody });
-    const transactionData = mpResponse.point_of_interaction?.transaction_data;
-
-    return res.status(200).json({
-      status: 'success',
-      payment_id: mpResponse.id,
-      valor: mpResponse.transaction_amount,
-      pix_copia_e_cola: transactionData?.qr_code || '',
-      qr_code_base64: transactionData?.qr_code_base64 || '',
-      link_pagamento: transactionData?.ticket_url || '',
-      expiracao: mpResponse.date_of_expiration || expirationDate
-    });
-  } catch (error: any) {
-    console.error('Erro na criação de Pix Mercado Pago:', error);
-    return res.status(500).json({
-      status: 'error',
-      message: error?.message || 'Falha ao processar pagamento Pix no Mercado Pago.',
-      details: error?.cause || null
-    });
-  }
-});
-
-// Consulta de Status do Pix com Baixa Automática no Servidor
+// Compatibilidade: consulta de status legada redireciona para lógica real do Mercado Pago
 app.get('/api/pix-status/:paymentId', async (req, res) => {
-  try {
-    const { paymentId } = req.params;
-    if (!paymentId) {
-      return res.status(400).json({ status: 'error', message: 'ID do pagamento não informado.' });
-    }
-
-    const mpPayment = await payment.get({ id: String(paymentId) });
-    const isApproved = mpPayment.status === 'approved';
-
-    // Se estiver aprovado, dá baixa no servidor automaticamente para sincronizar todas as telas
-    if (isApproved) {
-      const order = store.orders.find(o => String(o.pix_payment_id) === String(paymentId) || String(o.paymentId) === String(paymentId));
-      if (order && order.status !== 'paid') {
-        const orderIndex = store.orders.indexOf(order);
-        const paidAt = mpPayment.date_approved || new Date().toISOString();
-        store.orders[orderIndex] = {
-          ...order,
-          status: 'paid',
-          paidAt,
-          paymentId: String(mpPayment.id),
-          paymentDetails: { method: 'pix', amount: mpPayment.transaction_amount }
-        };
-
-        if (Array.isArray(order.selected_numbers)) {
-          order.selected_numbers.forEach((num: number) => {
-            const tIndex = store.tickets.findIndex(t => t.number === num);
-            const ticketData = {
-              id: `t_${num}`,
-              campaign_id: order.campaign_id || 'camp_part_negra',
-              number: num,
-              status: 'paid',
-              buyer_id: order.buyer_phone,
-              buyer_name: order.buyer_name,
-              order_id: order.id,
-              updatedAt: paidAt
-            };
-            if (tIndex >= 0) store.tickets[tIndex] = ticketData;
-            else store.tickets.push(ticketData);
-          });
-        }
-        saveStore(store);
-        broadcastStoreUpdate('order_paid', { orderId: order.id, paymentId });
-      }
-    }
-
-    return res.status(200).json({
-      status: 'success',
-      payment_id: mpPayment.id,
-      payment_status: mpPayment.status,
-      is_approved: isApproved,
-      status_detail: mpPayment.status_detail,
-      amount: mpPayment.transaction_amount,
-      date_approved: mpPayment.date_approved,
-      raw: mpPayment
-    });
-  } catch (error: any) {
-    console.error('Erro ao consultar status no Mercado Pago:', error);
-    return res.status(500).json({ status: 'error', message: error?.message });
-  }
+  req.url = `/api/mp/payment-status/${encodeURIComponent(req.params.paymentId)}`;
+  (app as any).handle(req, res);
 });
 
-// Verificação em Lote de Pedidos Pendentes contra o Mercado Pago
+// Verificação em Lote de Pedidos Pendentes contra a API do Mercado Pago
 app.post('/api/check-pending-orders', async (req, res) => {
   try {
-    const { orders } = req.body;
+    const { orders } = req.body || {};
     if (!Array.isArray(orders) || orders.length === 0) {
+      return res.status(200).json({ status: 'success', approved: [] });
+    }
+
+    const mp = createMercadoPagoPaymentClient();
+    if (!mp) {
       return res.status(200).json({ status: 'success', approved: [] });
     }
 
     const approvedList: Array<{ orderId: string; paymentId: string; amount: number; date_approved?: string }> = [];
 
-    for (const item of orders) {
-      if (!item.paymentId) continue;
+    for (const item of orders.slice(0, 20)) {
+      if (!item?.paymentId) continue;
       try {
-        const mpPayment = await payment.get({ id: String(item.paymentId) });
+        const mpPayment = await mp.payment.get({ id: String(item.paymentId) });
         if (mpPayment.status === 'approved') {
           approvedList.push({
             orderId: item.orderId,
@@ -517,37 +1082,17 @@ app.post('/api/check-pending-orders', async (req, res) => {
             date_approved: mpPayment.date_approved
           });
 
-          // Baixa imediata no store
-          const order = store.orders.find(o => o.id === item.orderId || String(o.pix_payment_id) === String(item.paymentId));
-          if (order && order.status !== 'paid') {
-            const orderIndex = store.orders.indexOf(order);
-            const paidAt = mpPayment.date_approved || new Date().toISOString();
-            store.orders[orderIndex] = {
-              ...order,
-              status: 'paid',
-              paidAt,
-              paymentId: String(mpPayment.id)
-            };
-            if (Array.isArray(order.selected_numbers)) {
-              order.selected_numbers.forEach((num: number) => {
-                const tIndex = store.tickets.findIndex(t => t.number === num);
-                const ticketData = {
-                  id: `t_${num}`,
-                  campaign_id: order.campaign_id || 'camp_part_negra',
-                  number: num,
-                  status: 'paid',
-                  buyer_id: order.buyer_phone,
-                  buyer_name: order.buyer_name,
-                  order_id: order.id,
-                  updatedAt: paidAt
-                };
-                if (tIndex >= 0) store.tickets[tIndex] = ticketData;
-                else store.tickets.push(ticketData);
-              });
-            }
+          const orderIndex = store.orders.findIndex(
+            (o) =>
+              o.id === item.orderId ||
+              String(o.pix_payment_id) === String(item.paymentId) ||
+              String(o.paymentId) === String(item.paymentId)
+          );
+          if (orderIndex >= 0 && store.orders[orderIndex].status !== 'paid') {
+            syncOrderWithMpPayment(orderIndex, mpPayment);
           }
         }
-      } catch (e) {
+      } catch {
         // Silently continue
       }
     }
@@ -561,52 +1106,6 @@ app.post('/api/check-pending-orders', async (req, res) => {
   } catch (error: any) {
     console.error('Erro na checagem em lote:', error);
     return res.status(500).json({ status: 'error', message: error?.message });
-  }
-});
-
-// Webhook para Notificação Instantânea do Mercado Pago
-app.post('/api/webhook/mercadopago', async (req, res) => {
-  try {
-    const paymentId = req.body?.data?.id || req.query?.['data.id'] || req.query?.id;
-    if (paymentId) {
-      const mpPayment = await payment.get({ id: String(paymentId) });
-      if (mpPayment.status === 'approved') {
-        const order = store.orders.find(o => String(o.pix_payment_id) === String(paymentId) || String(o.paymentId) === String(paymentId));
-        if (order && order.status !== 'paid') {
-          const orderIndex = store.orders.indexOf(order);
-          const paidAt = mpPayment.date_approved || new Date().toISOString();
-          store.orders[orderIndex] = {
-            ...order,
-            status: 'paid',
-            paidAt,
-            paymentId: String(mpPayment.id)
-          };
-          if (Array.isArray(order.selected_numbers)) {
-            order.selected_numbers.forEach((num: number) => {
-              const tIndex = store.tickets.findIndex(t => t.number === num);
-              const ticketData = {
-                id: `t_${num}`,
-                campaign_id: order.campaign_id || 'camp_part_negra',
-                number: num,
-                status: 'paid',
-                buyer_id: order.buyer_phone,
-                buyer_name: order.buyer_name,
-                order_id: order.id,
-                updatedAt: paidAt
-              };
-              if (tIndex >= 0) store.tickets[tIndex] = ticketData;
-              else store.tickets.push(ticketData);
-            });
-          }
-          saveStore(store);
-          broadcastStoreUpdate('webhook_order_paid', { orderId: order.id, paymentId });
-        }
-      }
-    }
-    return res.status(200).send('OK');
-  } catch (err: any) {
-    console.error('[Webhook MP] Erro:', err?.message);
-    return res.status(200).send('OK');
   }
 });
 
@@ -627,7 +1126,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`🚀 Servidor Rifas GPN Real-Time rodando na porta ${PORT}`);
+    console.log(`🚀 Servidor Rifashowgpn rodando na porta ${PORT}`);
   });
 }
 

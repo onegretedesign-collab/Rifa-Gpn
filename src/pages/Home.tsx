@@ -1,13 +1,12 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { collection, query, where, addDoc, serverTimestamp, onSnapshot, doc } from 'firebase/firestore';
-import { db, Campaign, simulatePixPaymentConfirmation, markOrderAsPaid } from '../services/firebaseConfig';
-import { Ticket as TicketIcon, Sparkles, Search, ShieldCheck, Loader2, Grid, Zap, Calendar, Music, TrendingUp, AlertCircle, CheckCircle2, Share2, MessageCircle, Copy, Check, X, Mail, CreditCard } from 'lucide-react';
-import { formatCurrency, formatPhone, formatTicketNumber, generateRaffleTickets, generatePixCode, calculateProgress, formatCpf, cleanCpf, validateEmail, validateCpf, calculateTicketPricing, BASE_TICKET_PRICE, BULK_TICKET_PRICE, BULK_DISCOUNT_MIN_EXCLUSIVE, DRAW_ANNOUNCEMENT_THRESHOLD_PERCENT } from '../utils/raffle';
+import { db, Campaign } from '../services/firebaseConfig';
+import { Ticket as TicketIcon, Sparkles, ShieldCheck, Loader2, Zap, Calendar, Music, TrendingUp, AlertCircle, CheckCircle2, Share2, MessageCircle, Copy, Check, X, CreditCard, Minus, Plus } from 'lucide-react';
+import { formatCurrency, formatPhone, formatTicketNumber, generateRaffleTickets, calculateProgress, formatCpf, cleanCpf, validateEmail, validateCpf, calculateTicketPricing, BASE_TICKET_PRICE, BULK_TICKET_PRICE, BULK_DISCOUNT_MIN_EXCLUSIVE, DRAW_ANNOUNCEMENT_THRESHOLD_PERCENT } from '../utils/raffle';
 import TicketGrid from '../components/TicketGrid';
 import { useToast } from '../components/Toast';
-import PixPaymentModal, { PixData } from '../components/PixPaymentModal';
-import { gerarCobrancaPixMercadoPago } from '../services/mercadoPagoService';
+import MercadoPagoBricksCheckout, { BricksOrderInfo } from '../components/MercadoPagoBricksCheckout';
 
 export default function Home() {
   const navigate = useNavigate();
@@ -23,10 +22,9 @@ export default function Home() {
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string>('');
   
-  // Pix Modal Mercado Pago state
-  const [isPixModalOpen, setIsPixModalOpen] = useState<boolean>(false);
-  const [modalPixData, setModalPixData] = useState<PixData | null>(null);
-  const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
+  // Mercado Pago Checkout Bricks Modal state
+  const [isCheckoutModalOpen, setIsCheckoutModalOpen] = useState<boolean>(false);
+  const [checkoutOrder, setCheckoutOrder] = useState<BricksOrderInfo | null>(null);
 
   // Share modal & copy state
   const [isShareModalOpen, setIsShareModalOpen] = useState<boolean>(false);
@@ -200,89 +198,30 @@ export default function Home() {
     setBuyerCpf(formatCpf(e.target.value));
   };
 
-  // Real-time listener para atualizar o status do modal Pix assim que houver confirmação/webhook
+  // Real-time listener para atualizar o status do pedido ativo caso aprovado via webhook
   useEffect(() => {
-    if (!activeOrderId) return;
-    const unsub = onSnapshot(doc(db, 'orders', activeOrderId), (docSnap) => {
+    if (!checkoutOrder?.id) return;
+    const unsub = onSnapshot(doc(db, 'orders', checkoutOrder.id), (docSnap) => {
       if (docSnap.exists()) {
         const data = docSnap.data();
         if (data.status === 'paid') {
-          setModalPixData((prev) => (prev ? { ...prev, status: 'paid' } : null));
-          toast.success('Pagamento Pix processado com sucesso! Seus números foram emitidos.', 'Pagamento Aprovado');
+          setCheckoutOrder((prev) => (prev ? { ...prev, status: 'paid' } : null));
         }
       }
     });
     return () => unsub();
-  }, [activeOrderId, toast]);
+  }, [checkoutOrder?.id]);
 
-  // Callback chamado automaticamente assim que o Mercado Pago detectar que o dinheiro caiu na conta
-  const handlePaymentApproved = async (paymentId: string | number) => {
-    if (!activeOrderId) return;
-    try {
-      await markOrderAsPaid(activeOrderId, String(paymentId));
-      setModalPixData((prev) => (prev ? { ...prev, status: 'paid' } : null));
-      toast.success('Pagamento Pix identificado pelo Mercado Pago com sucesso!', 'Pix Aprovado');
-    } catch (e) {
-      console.error(e);
-    }
-  };
-
-  // Sincronização automática em segundo plano: checa periodicamente pedidos pendentes contra o Mercado Pago
-  useEffect(() => {
-    const checkPendingOrders = async () => {
-      try {
-        const storedOrders = JSON.parse(localStorage.getItem('rifas_gpn_db_orders') || '[]');
-        const pendingWithPaymentId = storedOrders
-          .filter((o: any) => o.status === 'pending' && (o.pix_payment_id || o.paymentId))
-          .map((o: any) => ({
-            orderId: o.id,
-            paymentId: o.pix_payment_id || o.paymentId
-          }));
-
-        if (pendingWithPaymentId.length === 0) return;
-
-        const res = await fetch('/api/check-pending-orders', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ orders: pendingWithPaymentId })
-        });
-
-        if (res.ok) {
-          const data = await res.json();
-          if (data.status === 'success' && Array.isArray(data.approved) && data.approved.length > 0) {
-            for (const approvedItem of data.approved) {
-              await markOrderAsPaid(approvedItem.orderId, approvedItem.paymentId, {
-                method: 'pix',
-                amount: approvedItem.amount
-              });
-              toast.success(`Pagamento do Pedido #${approvedItem.orderId.slice(-6).toUpperCase()} confirmado pelo banco!`, 'Venda Computada');
-            }
-          }
-        }
-      } catch (err) {
-        // silent
-      }
-    };
-
-    checkPendingOrders();
-    const interval = setInterval(checkPendingOrders, 5000);
-    return () => clearInterval(interval);
-  }, [toast]);
-
-  const handleModalSimulateSuccess = async () => {
-    if (!activeOrderId) return;
-    try {
-      await simulatePixPaymentConfirmation(activeOrderId);
-      setModalPixData((prev) => (prev ? { ...prev, status: 'paid' } : null));
-    } catch (e) {
-      console.error(e);
-      toast.error('Erro ao confirmar simulação.', 'Erro');
-    }
+  const handleCloseCheckoutModal = () => {
+    setIsCheckoutModalOpen(false);
+    setCheckoutOrder(null);
   };
 
   const handleModalViewReceipt = () => {
-    if (activeOrderId) {
-      navigate(`/comprovante/${activeOrderId}`);
+    if (checkoutOrder?.id) {
+      const targetId = checkoutOrder.id;
+      handleCloseCheckoutModal();
+      navigate(`/comprovante/${targetId}`);
     }
   };
 
@@ -314,6 +253,28 @@ export default function Home() {
       `${picked.length} número(s) selecionado(s) na grade! Total: R$ ${formatCurrency(quickPricing.total)}${quickPricing.hasBulkDiscount ? ` (R$ ${formatCurrency(quickPricing.unitPrice)} cada)` : ''}`,
       'Seleção Automática'
     );
+  };
+
+  const handleStepQty = (delta: number) => {
+    const current = manualSelectedNumbers.length > 0 ? manualSelectedNumbers.length : ticketsCount;
+    const nextQty = Math.max(1, Math.min(remainingAvailable, current + delta));
+    if (nextQty === current) return;
+
+    if (manualSelectedNumbers.length > 0) {
+      if (delta > 0) {
+        const excluded = new Set<number>([...unavailableNumbers, ...manualSelectedNumbers]);
+        const added = generateRaffleTickets(nextQty - manualSelectedNumbers.length, totalTickets, excluded);
+        const updated = [...manualSelectedNumbers, ...added].sort((a, b) => a - b);
+        setManualSelectedNumbers(updated);
+        setTicketsCount(updated.length);
+      } else {
+        const updated = manualSelectedNumbers.slice(0, nextQty);
+        setManualSelectedNumbers(updated);
+        setTicketsCount(updated.length);
+      }
+    } else {
+      setTicketsCount(nextQty);
+    }
   };
 
   const handleRandomize = () => {
@@ -406,18 +367,14 @@ export default function Home() {
         return;
       }
 
-      // 1. Gera cobrança Pix via Mercado Pago (Cloud Function/API ou payload nativo)
-      const pixResponse = await gerarCobrancaPixMercadoPago({
-        valor_total: Number(totalAmount.toFixed(2)),
-        numeros_selecionados: selectedNumbers,
-        comprador_nome: buyerName.trim(),
-        comprador_email: buyerEmail.trim(),
-        comprador_cpf: cleanCpfDigits,
-        comprador_telefone: buyerPhone,
-        descricao_rifa: campaign.title
-      });
+      const finalPricing = calculateTicketPricing(
+        selectedNumbers.length,
+        pricePerTicket,
+        bulkPricePerTicket,
+        bulkMinExclusive
+      );
 
-      // 2. Salva o pedido no banco de dados com todos os dados do comprador
+      // 1. Registra o pedido de forma segura no servidor (com cálculo autoritativo e verificação de conflito)
       const orderRef = await addDoc(collection(db, 'orders'), {
         campaign_id: campaign.id,
         buyer_name: buyerName.trim(),
@@ -425,36 +382,29 @@ export default function Home() {
         buyer_cpf: cleanCpfDigits,
         buyer_email: buyerEmail.trim(),
         selected_numbers: selectedNumbers,
-        total_amount: Number(totalAmount.toFixed(2)),
+        unit_price: finalPricing.unitPrice,
+        total_amount: finalPricing.total,
         status: 'pending',
-        createdAt: serverTimestamp(),
-        pix_code: pixResponse.pix_copia_e_cola,
-        pix_payment_id: pixResponse.payment_id,
-        pix_expiration: pixResponse.expiracao
+        createdAt: serverTimestamp()
       });
 
-      // 3. Define os dados ativos e abre o modal interativo com QR Code e Copiar Pix
-      setActiveOrderId(orderRef.id);
-      setModalPixData({
-        payment_id: pixResponse.payment_id,
-        valor: Number(totalAmount.toFixed(2)),
-        pix_copia_e_cola: pixResponse.pix_copia_e_cola,
-        qr_code_base64: pixResponse.qr_code_base64,
-        link_pagamento: pixResponse.link_pagamento,
-        expiracao: pixResponse.expiracao,
-        comprador_nome: buyerName.trim(),
-        comprador_cpf: cleanCpfDigits,
-        comprador_email: buyerEmail.trim(),
-        comprador_telefone: buyerPhone,
-        numeros_selecionados: selectedNumbers,
-        descricao_rifa: campaign.title,
+      // 2. Abre o Checkout Transparente Mercado Pago Bricks (Pix, Cartão de Crédito e Débito)
+      setCheckoutOrder({
+        id: orderRef.id,
+        buyer_name: buyerName.trim(),
+        buyer_phone: buyerPhone,
+        buyer_cpf: cleanCpfDigits,
+        buyer_email: buyerEmail.trim(),
+        selected_numbers: selectedNumbers,
+        total_amount: finalPricing.total,
+        campaign_title: campaign.title,
         status: 'pending'
       });
-      setIsPixModalOpen(true);
-      toast.success('Cobrança Pix gerada com sucesso! Escaneie o QR Code ou copie a chave.', 'Pix Mercado Pago');
+      setIsCheckoutModalOpen(true);
+      toast.success('Pedido reservado! Escolha Pix, Cartão de Crédito ou Débito para concluir.', 'Checkout Mercado Pago');
     } catch (err: any) {
       console.error(err);
-      setErrorMessage('Erro ao gerar pedido Pix. Tente novamente.');
+      setErrorMessage(err?.message || 'Erro ao reservar pedido. Tente novamente.');
     } finally {
       setSubmitting(false);
     }
@@ -726,6 +676,38 @@ export default function Home() {
                       );
                     })}
                   </div>
+
+                  {/* Controle de Quantidade (- / Qtd / +) */}
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={effectiveCount <= 1}
+                      onClick={() => handleStepQty(-1)}
+                      aria-label="Diminuir quantidade de números"
+                      className="w-10 h-10 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-neutral-200 flex items-center justify-center transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                    >
+                      <Minus className="w-4 h-4" />
+                    </button>
+
+                    <div className="flex-1 text-center py-1.5 px-3 rounded-xl bg-neutral-900/80 border border-neutral-800">
+                      <span className="text-sm font-black font-mono text-white block leading-tight">
+                        {effectiveCount} {effectiveCount === 1 ? 'número' : 'números'}
+                      </span>
+                      <span className={`text-[10px] font-mono font-bold ${pricing.hasBulkDiscount ? 'text-emerald-400' : 'text-neutral-400'}`}>
+                        R$ {formatCurrency(pricing.unitPrice)} cada {pricing.hasBulkDiscount ? '• Desconto ativo!' : '• Valor inteiro'}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={effectiveCount >= remainingAvailable}
+                      onClick={() => handleStepQty(1)}
+                      aria-label="Aumentar quantidade de números"
+                      className="w-10 h-10 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-neutral-200 flex items-center justify-center transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                    >
+                      <Plus className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
 
                 {/* Resumo de Números Escolhidos */}
@@ -824,7 +806,7 @@ export default function Home() {
 
                 <div>
                   <label className="text-[11px] text-neutral-400 font-semibold block mb-1">
-                    Seu E-mail (Para confirmação Pix)
+                    Seu E-mail (Para comprovante e pagamento)
                   </label>
                   <input
                     type="email"
@@ -843,25 +825,66 @@ export default function Home() {
                   </div>
                 )}
 
-                {/* Total Calculation Bar */}
-                <div className="p-3.5 bg-neutral-950 rounded-2xl border border-neutral-800/80 space-y-1.5">
-                  <div className="flex items-center justify-between text-xs font-mono">
-                    <span className="text-neutral-400">
-                      {effectiveCount} número(s) x R$ {formatCurrency(pricing.unitPrice)}
+                {/* Resumo Organizado do Pagamento (1-5 = R$ 30,00 | >5 = R$ 20,00) */}
+                <div className="p-4 bg-neutral-950 rounded-2xl border border-neutral-800/90 space-y-2.5">
+                  <div className="flex items-center justify-between text-[11px] pb-2 border-b border-neutral-800/80">
+                    <span className="font-bold text-neutral-300 uppercase tracking-wider text-[10px]">
+                      Resumo do Pagamento
                     </span>
-                    <span className="font-bold text-white text-base">
-                      Total: <span className="text-emerald-400">R$ {formatCurrency(totalAmount)}</span>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                        pricing.hasBulkDiscount
+                          ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                          : 'bg-neutral-900 text-neutral-300 border-neutral-700'
+                      }`}
+                    >
+                      {pricing.hasBulkDiscount
+                        ? `Acima de ${bulkMinExclusive}: R$ ${formatCurrency(bulkPricePerTicket)}/un`
+                        : `1 a ${bulkMinExclusive} números: R$ ${formatCurrency(pricePerTicket)}/un`}
                     </span>
                   </div>
+
+                  <div className="flex items-center justify-between text-xs font-mono">
+                    <span className="text-neutral-300">
+                      {effectiveCount} {effectiveCount === 1 ? 'número' : 'números'} × R$ {formatCurrency(pricing.unitPrice)}
+                    </span>
+                    <div className="flex items-baseline gap-2">
+                      {pricing.hasBulkDiscount && (
+                        <span className="text-xs text-neutral-500 line-through">
+                          R$ {formatCurrency(pricing.regularTotal)}
+                        </span>
+                      )}
+                      <span className="font-black text-emerald-400 text-lg">
+                        R$ {formatCurrency(totalAmount)}
+                      </span>
+                    </div>
+                  </div>
+
                   {pricing.hasBulkDiscount ? (
-                    <div className="flex items-center justify-between text-[11px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 rounded-xl px-2.5 py-1.5">
-                      <span className="font-bold">Desconto aplicado! R$ {formatCurrency(bulkPricePerTicket)} por número</span>
-                      <span className="font-mono font-bold">-R$ {formatCurrency(pricing.savings)}</span>
+                    <div className="flex items-center justify-between text-[11px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-xl px-3 py-2">
+                      <span className="font-bold">
+                        Desconto aplicado (R$ {formatCurrency(bulkPricePerTicket)} por número)
+                      </span>
+                      <span className="font-mono font-black text-emerald-400">
+                        -R$ {formatCurrency(pricing.savings)}
+                      </span>
                     </div>
                   ) : (
-                    <p className="text-[10px] text-neutral-400 font-sans">
-                      Dica: acima de {bulkMinExclusive} números (6 ou mais), cada número sai por <strong className="text-emerald-400 font-mono">R$ {formatCurrency(bulkPricePerTicket)}</strong>!
-                    </p>
+                    <div className="p-2.5 rounded-xl bg-neutral-900/80 border border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <p className="text-[11px] text-neutral-300 font-sans leading-snug">
+                        Adicione mais <strong className="text-white">{bulkMinExclusive + 1 - effectiveCount}</strong> número(s) e pague apenas{' '}
+                        <strong className="text-emerald-400 font-mono">R$ {formatCurrency(bulkPricePerTicket)}</strong> em cada!
+                      </p>
+                      {remainingAvailable >= bulkMinExclusive + 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleQuickQty(bulkMinExclusive + 1)}
+                          className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 font-bold text-[10px] whitespace-nowrap transition cursor-pointer"
+                        >
+                          Selecionar {bulkMinExclusive + 1} (R$ {formatCurrency((bulkMinExclusive + 1) * bulkPricePerTicket)})
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
 
@@ -876,7 +899,7 @@ export default function Home() {
                   ) : (
                     <>
                       <TicketIcon className="w-5 h-5 fill-neutral-950 stroke-neutral-950" />
-                      Garantir Números da Sorte
+                      <span>Pagar R$ {formatCurrency(totalAmount)} • Garantir Números</span>
                     </>
                   )}
                 </button>
@@ -884,15 +907,15 @@ export default function Home() {
             )}
 
             {/* Security Guarantee Badges */}
-            <div className="pt-2 flex items-center justify-center gap-4 text-[11px] text-neutral-500">
+            <div className="pt-2 flex flex-wrap items-center justify-center gap-3 text-[11px] text-neutral-500">
               <span className="flex items-center gap-1">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-                Pagamento Pix Seguro
+                Pix, Crédito e Débito
               </span>
               <span>•</span>
               <span className="flex items-center gap-1">
-                <Zap className="w-3.5 h-3.5 text-emerald-500" />
-                Baixa Imediata
+                <CreditCard className="w-3.5 h-3.5 text-emerald-500" />
+                Mercado Pago Seguro
               </span>
             </div>
           </div>
@@ -974,15 +997,54 @@ export default function Home() {
         </div>
       )}
 
-      {/* Modal Interativo Pix Mercado Pago com QR Code e Copiar Chave */}
-      <PixPaymentModal
-        isOpen={isPixModalOpen}
-        onClose={() => setIsPixModalOpen(false)}
-        pixData={modalPixData}
-        onPaymentApproved={handlePaymentApproved}
-        onSimulateSuccess={handleModalSimulateSuccess}
-        onViewReceipt={handleModalViewReceipt}
-      />
+      {/* Modal Checkout Transparente Mercado Pago Bricks (Pix, Cartão de Crédito e Débito) */}
+      {isCheckoutModalOpen && checkoutOrder && (
+        <div
+          className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 z-50 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="mp-checkout-modal-title"
+        >
+          <div className="bg-neutral-900 border border-neutral-800 rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden my-auto max-h-[92vh] flex flex-col">
+            {/* Modal Header */}
+            <div className="px-5 py-4 bg-neutral-950/90 border-b border-neutral-800 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+                  <CreditCard className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 id="mp-checkout-modal-title" className="text-sm font-black text-white leading-tight">
+                    Finalizar Pagamento
+                  </h2>
+                  <p className="text-[10px] text-neutral-400">
+                    Checkout Transparente • Mercado Pago
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleCloseCheckoutModal}
+                aria-label="Fechar janela de pagamento"
+                className="p-1.5 rounded-xl text-neutral-400 hover:text-white hover:bg-neutral-800 transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-4 sm:p-5 overflow-y-auto">
+              <MercadoPagoBricksCheckout
+                order={checkoutOrder}
+                onPaymentApproved={() => {
+                  setManualSelectedNumbers([]);
+                  setTicketsCount(1);
+                }}
+                onViewReceipt={handleModalViewReceipt}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

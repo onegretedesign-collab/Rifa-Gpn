@@ -3,7 +3,7 @@ import { useParams, Link } from 'react-router-dom';
 import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../services/firebaseConfig';
 import { CheckCircle2, Ticket, Printer, Share2, ArrowLeft, Loader2, Calendar, Phone, User, DollarSign, ShieldCheck, MessageCircle, Copy, Check, Radio, CreditCard, Mail, FileDown } from 'lucide-react';
-import { formatCurrency, formatTicketNumber, generateWhatsAppTicketMessage, generateWhatsAppLink, formatCpf } from '../utils/raffle';
+import { formatCurrency, formatTicketNumber, generateWhatsAppTicketMessage, generateWhatsAppLink, formatCpf, calculateTicketPricing } from '../utils/raffle';
 import { downloadReceiptPdf } from '../utils/pdfReceipt';
 import confetti from 'canvas-confetti';
 import { useToast } from '../components/Toast';
@@ -309,11 +309,20 @@ export default function ReceiptScreen() {
           <div className="flex justify-between items-center pt-2 border-t border-neutral-800/80 print:border-neutral-200">
             <span className="text-neutral-400 font-sans font-bold flex items-center gap-1.5 print:text-neutral-600">
               <DollarSign className="w-3.5 h-3.5 text-emerald-400" />
-              Total Pago (Pix):
+              Total Pago:
             </span>
-            <span className="text-emerald-400 font-extrabold text-sm print:text-black">
-              R$ {formatCurrency(order.total_amount)}
-            </span>
+            <div className="text-right">
+              <span className="text-emerald-400 font-extrabold text-sm print:text-black block">
+                R$ {formatCurrency(order.total_amount)}
+              </span>
+              <span className="text-[10px] text-neutral-400 font-mono">
+                {order.selected_numbers?.length || 0} × R${' '}
+                {formatCurrency(
+                  order.unit_price ||
+                    calculateTicketPricing(order.selected_numbers?.length || 0).unitPrice
+                )}
+              </span>
+            </div>
           </div>
         </div>
 

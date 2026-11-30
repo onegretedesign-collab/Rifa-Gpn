@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { collection, query, where, getDocs } from 'firebase/firestore';
 import { db, markOrderAsPaid } from '../services/firebaseConfig';
 import { Search, Phone, Ticket, ArrowLeft, Loader2, ExternalLink, Calendar, CheckCircle2, MessageCircle, ShieldCheck, Copy, Check, RefreshCw, Clock, FileDown } from 'lucide-react';
-import { formatPhone, formatTicketNumber, formatCurrency, cleanPhone, generateWhatsAppTicketMessage, generateWhatsAppLink } from '../utils/raffle';
+import { formatPhone, formatTicketNumber, formatCurrency, cleanPhone, calculateTicketPricing, generateWhatsAppTicketMessage, generateWhatsAppLink } from '../utils/raffle';
 import { downloadReceiptPdf } from '../utils/pdfReceipt';
 import { useToast } from '../components/Toast';
 
@@ -300,14 +300,22 @@ export default function MyTicketsScreen() {
                             className="text-amber-400 hover:text-amber-300 flex items-center gap-1 text-[11px] font-bold bg-amber-500/15 border border-amber-500/30 px-2.5 py-1 rounded-xl transition"
                           >
                             <Clock className="w-3 h-3" />
-                            <span>Pagar Pix</span>
+                            <span>Pagar Agora</span>
                           </Link>
                         )}
                       </div>
                     </div>
 
                     <div className="flex justify-between text-[11px] font-mono text-neutral-400">
-                      <span>Valor: R$ {formatCurrency(order.total_amount)}</span>
+                      <span>
+                        Total: R$ {formatCurrency(order.total_amount)}{' '}
+                        ({order.selected_numbers?.length || 0} × R${' '}
+                        {formatCurrency(
+                          order.unit_price ||
+                            calculateTicketPricing(order.selected_numbers?.length || 0).unitPrice
+                        )}
+                        )
+                      </span>
                       <span>{order.selected_numbers?.length} número(s)</span>
                     </div>
 

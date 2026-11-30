@@ -25,7 +25,10 @@ export interface Order {
   buyer_phone: string;
   selected_numbers: number[];
   total_amount: number;
-  status: 'pending' | 'paid' | 'expired';
+  status: 'pending' | 'paid' | 'expired' | 'rejected';
+  mp_status?: string;
+  mp_status_detail?: string;
+  payment_method_id?: string;
   createdAt: any;
   paidAt?: any;
   pix_code?: string;
@@ -441,15 +444,29 @@ export async function addDoc(colRef: CollectionReference, data: any): Promise<Do
 
   notifySubscribers(colRef.name);
 
-  // Send to Central Server (Broadcasts to all devices via SSE)
+  // Send to Central Server (Authoritative store + Broadcasts to all devices via SSE)
   if (colRef.name === 'orders') {
-    try {
-      fetch('/api/orders', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newItem)
-      }).catch(e => console.warn('Sync order to server warning:', e));
-    } catch (e) {}
+    const res = await fetch('/api/orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(newItem)
+    });
+    const resData = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      // Roll back optimistic local state on server conflict/validation error
+      collections.orders = (collections.orders || []).filter((o) => o.id !== id);
+      collections.tickets = (collections.tickets || []).filter((t) => t.order_id !== id);
+      notifySubscribers('orders');
+      notifySubscribers('tickets');
+      throw new Error(resData?.message || 'Não foi possível registrar o pedido no servidor.');
+    }
+    if (resData?.order) {
+      const idx = collections.orders.findIndex((o) => o.id === id);
+      if (idx >= 0) {
+        collections.orders[idx] = resData.order;
+        notifySubscribers('orders');
+      }
+    }
   }
 
   return {
@@ -532,101 +549,50 @@ export function onSnapshot(
  * Propagates across all devices instantly via SSE
  */
 export async function markOrderAsPaid(
-  orderId: string, 
-  paymentId?: string, 
-  paymentDetails?: { method: string; amount: number }
+  orderId: string,
+  paymentId?: string,
+  paymentDetails?: { method: string; amount: number },
+  adminToken?: string
 ): Promise<boolean> {
-  const orders = collections.orders || [];
-  const orderIndex = orders.findIndex(o => o.id === orderId);
-  const paidAt = new Date().toISOString();
-
-  if (orderIndex >= 0) {
-    const order = orders[orderIndex];
-    orders[orderIndex] = {
-      ...order,
-      status: 'paid',
-      paidAt,
-      paymentId: paymentId || order.paymentId || ('MP-' + Date.now().toString().slice(-8)),
-      paymentDetails: paymentDetails || {
-        method: 'pix',
-        amount: order.total_amount
-      }
-    };
-
-    if (!collections.tickets) collections.tickets = [];
-    const campaignId = order.campaign_id;
-
-    if (Array.isArray(order.selected_numbers)) {
-      order.selected_numbers.forEach((num: number) => {
-        const ticketId = `${campaignId}_${num}`;
-        const tIndex = collections.tickets.findIndex(t => t.id === ticketId);
-        const ticketData: Ticket = {
-          id: ticketId,
-          campaign_id: campaignId,
-          number: num,
-          status: 'paid',
-          buyer_id: order.buyer_phone,
-          buyer_name: order.buyer_name,
-          order_id: order.id,
-          updatedAt: paidAt
-        };
-        if (tIndex >= 0) {
-          collections.tickets[tIndex] = ticketData;
-        } else {
-          collections.tickets.push(ticketData);
-        }
-      });
-    }
-
-    setStoredData('orders', orders);
-    setStoredData('tickets', collections.tickets);
-    notifySubscribers('orders');
-    notifySubscribers('tickets');
-  }
-
-  // Centrally update server store (propagates via SSE to all other users)
-  try {
-    await fetch('/api/mark-paid', {
+  if (adminToken) {
+    const res = await fetch('/api/mark-paid', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`
+      },
       body: JSON.stringify({ orderId, paymentId, paymentDetails })
     });
-  } catch (err) {
-    console.warn('Central mark-paid sync warning:', err);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err?.message || 'Falha ao confirmar pagamento no servidor.');
+    }
+    await fetchServerState();
+    return true;
   }
 
+  // Non-admin callers refresh authoritative state from the server
+  await fetchServerState();
   return true;
 }
 
-export async function simulatePixPaymentConfirmation(orderId: string): Promise<boolean> {
-  return markOrderAsPaid(orderId, 'MP-PIX-' + Math.floor(Math.random() * 1000000));
+export async function simulatePixPaymentConfirmation(orderId: string, adminToken?: string): Promise<boolean> {
+  return markOrderAsPaid(orderId, 'MP-ADMIN-' + Math.floor(Math.random() * 1000000), undefined, adminToken);
 }
 
-export function resetAllPurchases() {
-  collections.orders = [];
-  collections.tickets = [];
-  setStoredData('orders', []);
-  setStoredData('tickets', []);
-  notifySubscribers('orders');
-  notifySubscribers('tickets');
-
-  try {
-    fetch('/api/reset-purchases', { method: 'POST' }).catch(() => {});
-  } catch (e) {}
+export async function resetAllPurchases(adminToken?: string) {
+  const headers: Record<string, string> = {};
+  if (adminToken) {
+    headers.Authorization = `Bearer ${adminToken}`;
+  }
+  const res = await fetch('/api/reset-purchases', { method: 'POST', headers });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err?.message || 'Autenticação administrativa necessária para zerar compras.');
+  }
+  await fetchServerState();
 }
 
-export function resetRifasDemoData() {
-  collections.campaigns = [...DEFAULT_CAMPAIGNS];
-  collections.orders = [];
-  collections.tickets = [];
-  setStoredData('campaigns', collections.campaigns);
-  setStoredData('orders', []);
-  setStoredData('tickets', []);
-  notifySubscribers('campaigns');
-  notifySubscribers('orders');
-  notifySubscribers('tickets');
-
-  try {
-    fetch('/api/reset-purchases', { method: 'POST' }).catch(() => {});
-  } catch (e) {}
+export async function resetRifasDemoData(adminToken?: string) {
+  return resetAllPurchases(adminToken);
 }
