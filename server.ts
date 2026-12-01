@@ -33,8 +33,6 @@ app.use(express.json({ limit: '1mb' }));
 // 0. CONFIGURAÇÃO SEGURA DE CREDENCIAIS (EXCLUSIVO BACKEND VIA process.env)
 // =========================================================================
 function getMpRuntimeConfig() {
-  const envRaw = (process.env.MP_ENVIRONMENT || 'sandbox').trim().toLowerCase();
-  const environment: 'sandbox' | 'production' = envRaw === 'production' ? 'production' : 'sandbox';
   const publicKey = (
     process.env.MP_PUBLIC_KEY ||
     process.env.MERCADO_PAGO_PUBLIC_KEY ||
@@ -47,15 +45,45 @@ function getMpRuntimeConfig() {
     process.env.MERCADO_PAGO_ACCESS_TOKEN ||
     ''
   ).trim();
+  const envRaw = (
+    process.env.MP_ENVIRONMENT ||
+    process.env.MERCADO_PAGO_ENVIRONMENT ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
+
+  let environment: 'sandbox' | 'production';
+  if (envRaw === 'sandbox' || envRaw === 'test' || envRaw === 'teste') {
+    environment = 'sandbox';
+  } else if (
+    envRaw === 'production' ||
+    envRaw === 'prod' ||
+    envRaw === 'producao' ||
+    envRaw === 'produção'
+  ) {
+    environment = 'production';
+  } else {
+    // Official Mercado Pago production keys start with APP_USR-; test keys start with TEST-
+    const isProdCredentials =
+      accessToken.startsWith('APP_USR-') || publicKey.startsWith('APP_USR-');
+    environment = isProdCredentials ? 'production' : 'sandbox';
+  }
+
   const webhookSecret = (process.env.MP_WEBHOOK_SECRET || '').trim();
-  const explicitSiteUrl = (
+  const rawExplicitSiteUrl = (
     process.env.SITE_URL ||
     process.env.APP_URL ||
     process.env.URL ||
     process.env.DEPLOY_PRIME_URL ||
     ''
   ).trim();
-  const siteUrl = explicitSiteUrl || 'https://rifashowgpn.com.br';
+  const normalizedExplicitSiteUrl = rawExplicitSiteUrl
+    ? /^https?:\/\//i.test(rawExplicitSiteUrl)
+      ? rawExplicitSiteUrl
+      : `https://${rawExplicitSiteUrl.toLowerCase()}`
+    : '';
+  const siteUrl = normalizedExplicitSiteUrl || 'https://rifashowgpn.com.br';
   const webhookUrl = buildWebhookUrl(siteUrl);
 
   return {
@@ -64,7 +92,7 @@ function getMpRuntimeConfig() {
     accessToken,
     webhookSecret,
     siteUrl,
-    hasExplicitSiteUrl: Boolean(explicitSiteUrl),
+    hasExplicitSiteUrl: Boolean(normalizedExplicitSiteUrl),
     webhookUrl
   };
 }
